@@ -1,0 +1,30 @@
+# Python / Virtualenv
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Packaging outputs
+dist/
+build/
+*.pkg
+
+# Local secrets & user data (NEVER commit tokens or passphrases!)
+config.local.json
+profiles/*.json
+
+# Generated Star Citizen protobuf stubs (version-specific to game patch)
+src/sc_proto/
+
+# Logs, locks & OS junk
+*.log
+*.lock
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE settings
+.vscode/
+.idea/

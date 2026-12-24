@@ -1,0 +1,17 @@
+# Desktop GUI
+PySide6>=6.6
+
+# Star Citizen gRPC Telemetry API
+grpcio>=1.62
+grpcio-tools>=1.62
+protobuf>=4.25
+
+# Home Assistant REST integration
+requests>=2.31
+
+# Universal VKB USB HID Discovery & LED Control (VID 0x231D, Feature Report 0x59)
+hidapi>=0.14
+
+# Testing & Packaging
+pytest>=8.0
+pyinstaller>=6.10

@@ -1,0 +1,153 @@
+> [!NOTE]
+> **AI Disclosure:** This open-source project was designed and built with significant assistance from AI coding tools, guided and reviewed by the project maintainer. If you spot a bug, hardware quirk, or improvement, issues and pull requests are warmly welcome!
+
+<p align="center">
+  <img src="assets/LumenCitizen-logo.jpg" alt="LumenCitizen Logo" width="260" />
+</p>
+
+<h1 align="center">LumenCitizen</h1>
+
+<p align="center">
+  Control your <strong>VKB joystick LEDs</strong> and <strong>Home Assistant smart lights</strong> from <strong>Star Citizen's live telemetry</strong> — packaged as a <strong>single background Windows <code>.exe</code></strong> with no Python or extra installs required.
+</p>
+
+<p align="center">
+  <a href="../../releases"><img alt="Download Latest Release" src="https://img.shields.io/badge/Download-LumenCitizen.exe-0284C7?style=for-the-badge" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-00B36B?style=for-the-badge" /></a>
+</p>
+
+---
+
+## Quick Start (Single `.exe` — No Python Required)
+
+1. Download **`LumenCitizen.exe`** from the **[Releases](../../releases)** page.
+2. Put it anywhere you like (e.g. `C:\Games\LumenCitizen\`). Settings (`config.local.json`), logs (`lumencitizen.log`), and profiles (`profiles\`) stay right beside the `.exe` — nothing is installed to your system.
+3. **Double-click `LumenCitizen.exe`**.
+   - *First run note:* Windows SmartScreen may show an "Unknown publisher" warning for an unsigned open-source app. Click **More info → Run anyway**.
+4. Closing the window minimizes LumenCitizen to your **Windows system tray** (near the clock) so it keeps running quietly in the background. Right-click the tray icon to open the window, **Test Home Assistant Lights**, **Refresh HA Entities**, or **Quit**.
+   - A single-instance lock prevents accidentally launching duplicate copies.
+5. Open the **Telemetry & Simulator** tab first and click **Toggle Landing Gear** to preview your bindings right away.
+
+> **Everything bundled inside `LumenCitizen.exe`:** Python runtime, PySide6/Qt UI, `hidapi` + built-in VKB Feature Report `0x59` LED driver, `requests` + `certifi` for Home Assistant (HTTP/HTTPS), `grpcio` + `protobuf` for Star Citizen telemetry, logo/icon assets, and the built-in simulator.
+>
+> *(The only external file ever needed for **live** Star Citizen telemetry is the patch-specific `sc_proto\` folder described below, because CIG updates the telemetry schema between game patches.)*
+
+---
+
+## Features
+
+- **Visual LED Binding Menu**: Bind any telemetry signal (Landing Gear, VTOL, Exterior Lights, Coupled/Decoupled, Cruise Control, Speed Limiter, G-Safe, ESP, Power Systems, Master Mode, Hull Health, etc.) to any LED on any VKB device.
+- **Multi-State Rules**: Landing Gear example:
+  - `DEPLOYED` → **Solid Green**
+  - `DEPLOYING` → **Blink Amber (Slow)**
+  - `RETRACTING` → **Blink Amber (Fast)**
+  - `RETRACTED` → **Off**
+- **All VKB Devices Supported** (pre-configured for **dual Gladiator NXT EVO** sticks):
+  - **Gladiator NXT EVO** (Left/Omni `0x0201` & Right `0x0200`) automatically distinguished by serial / USB path
+  - **Gladiator NXT** (legacy Left/Right)
+  - **Gunfighter Mk.III / Mk.IV** (BlackBox + SCG / MCG / MCGU)
+  - **STECS Throttle System** (Mini, Mini Plus, Standard, Max)
+  - **GNX Modules** (SEM, THQ, FSM-GA) + **+ Custom LED** editor for daisy-chained modules
+  - **Generic VKB fallback** for any `VID_231D` controller
+- **Hardware-Aware Color Mapping**: Automatically adapts colors for RGB, Bi-color Red/Blue (EVO Base LED `#0`), Bi-color Red/Green (GNX indicators), and Monochrome Red (EVO Hat LED `#11`).
+- **Identify / Flash LED**: Flash any LED from the sidebar or binding editor to verify which physical light it is.
+- **Home Assistant Smart Lights**: Sync room/desk lights and scenes strictly scoped to a single Home Assistant **label** (default: `"Star Citizen"`), with strict debouncing so calls only fire when states actually change.
+- **Diff-Based USB Writes & Auto-Restore**: Never spams USB HID at 20 Hz, and restores original stick LEDs when you quit.
+- **Portable Profiles**: Create, duplicate, export, and share JSON binding profiles.
+
+---
+
+## Connecting to Live Star Citizen Telemetry
+
+1. Place compiled Star Citizen telemetry stubs (`*_pb2.py` / `*_pb2_grpc.py` matching your current game patch) in a `sc_proto\` folder right next to `LumenCitizen.exe` (or `src\sc_proto\` when running from source).
+   - Generate them from [`cig-oss/starcitizen-sdk`](https://github.com/cig-oss/starcitizen-sdk) (`crates/sc-telemetry-proto/proto/`) or dump them from your local build with [`Purzifal/sc_make_proto`](https://github.com/Purzifal/sc_make_proto), then run:
+     ```powershell
+     .\scripts\compile_proto.ps1 -ProtoDir "C:\path\to\proto"
+     ```
+2. Inside Star Citizen, open the console (`~`) and run:
+   ```text
+   server.game.telemetry.enabled 1
+   ```
+3. Copy your **telemetry passphrase** from **Options → Comms / FOIP / Head Tracking**.
+4. In LumenCitizen, click **⚙ Settings**, uncheck **Use Built-in Telemetry Simulator**, confirm `127.0.0.1:2942`, paste your passphrase, and click **OK**.
+5. Uncheck **Simulate VKB Hardware** when using physical VKB sticks.
+
+---
+
+## Home Assistant Smart Light Integration
+
+Control desk lights or room scenes strictly limited to entities tagged with one Home Assistant **label** (default: `"Star Citizen"`).
+
+1. In Home Assistant, assign the label **`Star Citizen`** only to the `light.*` and `scene.*` entities you want LumenCitizen to control.
+2. Create a **Long-Lived Access Token** under your Home Assistant profile.
+3. Open the **Home Assistant** tab (or copy `config.example.json` to `config.local.json`), enter your **URL**, **Token**, and **Label**.
+4. Click **Save & Refresh HA Entities**, then click **Test Home Assistant Lights** (both actions are also in the system tray menu).
+
+Safety & reliability:
+- Calls `POST /api/template` with `{{ label_entities("<label>") | to_json }}` and ignores anything that isn't a `light.*` or `scene.*` entity with that label.
+- Refuses to activate any scene not carrying the configured label.
+- **Strictly debounced**: only sends requests when a mapped state/action actually changes — never on every 20 Hz telemetry tick.
+- Runs on a dedicated background thread so an offline or slow Home Assistant instance never freezes or crashes your VKB LEDs.
+- `config.local.json` is gitignored so tokens and passphrases are never committed.
+
+---
+
+## Repository Structure
+
+```text
+assets/                 Official LumenCitizen icon and logo assets
+scripts/                Helper script to compile Star Citizen .proto stubs
+src/
+  bindings.py           Rule evaluation engine and starter binding templates
+  controller.py         Coordinates telemetry, VKB LEDs, and Home Assistant
+  ha_client.py          Label-scoped, debounced background Home Assistant client
+  models.py             Core dataclasses (devices, LEDs, rules, profiles, config)
+  sc_telemetry.py       Star Citizen gRPC client and built-in simulator
+  storage.py            Portable JSON settings & profile persistence
+  telemetry_signals.py  Catalog of Star Citizen telemetry signals
+  vkb_backend.py        Built-in VKB HID Feature Report 0x59 driver (hidapi) & simulator
+  vkb_catalog.py        Presets for EVO, NXT, Gunfighter, STECS, and GNX modules
+  ui/                   PySide6 dark-mode interface, dialogs, and theme
+tests/                  Pytest unit tests
+LumenCitizen.spec       PyInstaller spec for the single-file Windows EXE
+build_exe.ps1           Local single-file EXE builder
+setup.ps1               Developer virtual-environment setup script
+config.example.json     Safe template configuration (no secrets)
+```
+
+---
+
+## Building from Source & Running Tests (Developers Only)
+
+Requirements: Python 3.12+.
+
+```powershell
+.\setup.ps1
+.\.venv\Scripts\python.exe -m pytest -v
+.\run.bat
+```
+
+Build a standalone single-file `.exe`:
+```powershell
+.\build_exe.ps1
+```
+Output: `dist\LumenCitizen.exe`
+
+---
+
+## Publishing a GitHub Release (Automatic `.exe` Build)
+
+[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml) automatically runs `pytest` and the headless GUI smoke test, builds `LumenCitizen.exe` on Windows, and publishes it to **Releases** whenever you push a version tag:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+---
+
+## Contributing & License
+
+Contributions (especially VKB device presets and new telemetry signals) are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Released under the [MIT License](LICENSE).

@@ -1,0 +1,59 @@
+name: Build & Release Windows EXE
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: |
+          pytest -v
+
+      - name: Run headless GUI smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -c "from PySide6.QtWidgets import QApplication; from src.models import AppSettings; from src.storage import build_default_dual_evo_profile; from src.ui.main_window import MainWindow; app = QApplication([]); w = MainWindow(AppSettings(simulate_hardware=True, simulate_telemetry=True), build_default_dual_evo_profile()); w.show(); app.processEvents(); w._force_quit(); print('OK')"
+
+      - name: Build single-file Windows executable
+        run: |
+          pyinstaller --clean --noconfirm LumenCitizen.spec
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumenCitizen-windows
+          path: dist/LumenCitizen.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LumenCitizen.exe
+          generate_release_notes: true

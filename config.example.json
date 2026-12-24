@@ -1,0 +1,73 @@
+{
+  "sc_host": "127.0.0.1",
+  "sc_port": 2942,
+  "sc_passphrase": "",
+  "simulate_telemetry": true,
+  "simulate_hardware": false,
+  "update_rate_hz": 10,
+  "restore_leds_on_exit": true,
+  "active_profile": "Default Dual EVO",
+  "minimize_to_tray": true,
+  "home_assistant": {
+    "enabled": true,
+    "url": "http://homeassistant.local:8123",
+    "token": "",
+    "label": "Star Citizen",
+    "timeout_seconds": 4.0,
+    "mappings": [
+      {
+        "signal_id": "flight.gear",
+        "match": "DEPLOYED",
+        "name": "Landing Gear Down",
+        "enabled": true,
+        "service": "light.turn_on",
+        "rgb_color": [0, 230, 90],
+        "brightness_pct": 65,
+        "transition": 0.8,
+        "priority": 20
+      },
+      {
+        "signal_id": "flight.gear",
+        "match": "RETRACTED",
+        "name": "Landing Gear Up",
+        "enabled": true,
+        "service": "light.turn_on",
+        "rgb_color": [30, 120, 255],
+        "brightness_pct": 45,
+        "transition": 1.0,
+        "priority": 20
+      },
+      {
+        "signal_id": "vehicle.master_mode",
+        "match": "NAVIGATION",
+        "name": "Master Mode — NAV / Quantum",
+        "enabled": true,
+        "service": "light.turn_on",
+        "rgb_color": [0, 190, 255],
+        "brightness_pct": 70,
+        "transition": 0.8,
+        "priority": 10
+      },
+      {
+        "signal_id": "vehicle.health",
+        "match": "<0.35",
+        "name": "Alert — Critical Hull Health",
+        "enabled": true,
+        "service": "light.turn_on",
+        "rgb_color": [255, 0, 0],
+        "brightness_pct": 100,
+        "transition": 0.2,
+        "priority": 50
+      },
+      {
+        "signal_id": "power.powerplants",
+        "match": false,
+        "name": "Ship Power Off",
+        "enabled": true,
+        "service": "light.turn_off",
+        "transition": 1.5,
+        "priority": 30
+      }
+    ]
+  }
+}
