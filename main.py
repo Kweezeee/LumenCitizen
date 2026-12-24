@@ -55,6 +55,8 @@ def main() -> int:
     app.setApplicationName("LumenCitizen")
     app.setWindowIcon(load_app_icon())
     app.setStyleSheet(DARK_STYLESHEET)
+    # Tray-resident app: only explicit Quit (or closing with minimize_to_tray off) exits
+    app.setQuitOnLastWindowClosed(False)
 
     # Prevent duplicate background instances from fighting over USB HID handles
     lock_file = QLockFile(f"{QDir.tempPath()}/LumenCitizen.lock")

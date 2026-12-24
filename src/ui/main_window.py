@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCloseEvent, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -78,6 +80,8 @@ from .dialogs import (
     SettingsDialog,
     format_ha_match_display,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def resource_path(relative: str) -> Path:
@@ -164,6 +168,7 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.profile = profile
         self._quitting = False
+        self._shutdown_done = False
         self._selected_device_filter: str = ""  # "" = All Devices
         self._blink_phase = 0
         self._device_led_dots: dict[tuple[str, int], tuple[LedDotWidget, Any]] = {}
@@ -204,6 +209,10 @@ class MainWindow(QMainWindow):
         self.controller.start()
         self._refresh_profile_combo()
         self._refresh_bindings_table()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._perform_shutdown)
 
     # ------------------------------------------------------------------ UI setup
 
@@ -705,7 +714,7 @@ class MainWindow(QMainWindow):
     def _build_tray(self) -> None:
         self._tray = QSystemTrayIcon(load_app_icon(), self)
         self._tray.setToolTip("LumenCitizen")
-        menu = QMenu()
+        self._tray_menu = QMenu(self)
         show_act = QAction("Show Window", self)
         show_act.triggered.connect(self._restore_from_tray)
         ha_test_act = QAction("Test Home Assistant Lights", self)
@@ -714,13 +723,13 @@ class MainWindow(QMainWindow):
         ha_refresh_act.triggered.connect(self._refresh_ha_entities_clicked)
         quit_act = QAction("Quit", self)
         quit_act.triggered.connect(self._force_quit)
-        menu.addAction(show_act)
-        menu.addSeparator()
-        menu.addAction(ha_test_act)
-        menu.addAction(ha_refresh_act)
-        menu.addSeparator()
-        menu.addAction(quit_act)
-        self._tray.setContextMenu(menu)
+        self._tray_menu.addAction(show_act)
+        self._tray_menu.addSeparator()
+        self._tray_menu.addAction(ha_test_act)
+        self._tray_menu.addAction(ha_refresh_act)
+        self._tray_menu.addSeparator()
+        self._tray_menu.addAction(quit_act)
+        self._tray.setContextMenu(self._tray_menu)
         self._tray.activated.connect(
             lambda reason: self._restore_from_tray()
             if reason == QSystemTrayIcon.ActivationReason.DoubleClick
@@ -732,9 +741,31 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.activateWindow()
 
+    def _perform_shutdown(self) -> None:
+        """Stop timers/threads, save state, and hide the tray icon exactly once."""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self._anim_timer.stop()
+        try:
+            save_profile(self.profile)
+            save_settings(self.settings)
+        except Exception as exc:
+            logger.warning("Failed saving state during shutdown: %s", exc)
+        try:
+            self.controller.stop()
+        except Exception as exc:
+            logger.warning("Failed stopping controller during shutdown: %s", exc)
+        if hasattr(self, "_tray"):
+            self._tray.hide()
+
     def _force_quit(self) -> None:
         self._quitting = True
+        self._perform_shutdown()
         self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # ------------------------------------------------------------ Style helpers
 
@@ -1412,9 +1443,8 @@ class MainWindow(QMainWindow):
             )
             event.ignore()
             return
-        self._anim_timer.stop()
-        save_profile(self.profile)
-        save_settings(self.settings)
-        self.controller.stop()
-        self._tray.hide()
+        self._perform_shutdown()
         event.accept()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
