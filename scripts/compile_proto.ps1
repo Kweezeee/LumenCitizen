@@ -10,6 +10,7 @@ $ErrorActionPreference = "Stop"
 if (-not (Test-Path $ProtoDir)) {
     throw "Proto directory not found: $ProtoDir"
 }
+$ProtoDir = (Resolve-Path $ProtoDir).Path
 
 $OutDir = Join-Path $PSScriptRoot "..\src\sc_proto"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

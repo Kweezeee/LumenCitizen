@@ -410,6 +410,19 @@ def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
         return (0, 0, 0)
 
 
+FIXED_COLOR_OPTIONS: dict[LedHardwareType, tuple[tuple[str, str], ...]] = {
+    LedHardwareType.BICOLOR_RB: (("Red", "#FF2A2A"), ("Blue", "#2A8CFF")),
+    LedHardwareType.MONO_RED: (("Red", "#FF2A2A"),),
+    LedHardwareType.MONO_GREEN: (("Green", "#00E65A"),),
+    LedHardwareType.MONO_BLUE: (("Blue", "#2A8CFF"),),
+}
+
+
+def allowed_colors_for_hardware(hw_type: LedHardwareType) -> tuple[tuple[str, str], ...] | None:
+    """Return fixed (label, hex) options for LEDs without a full color picker, or None for free picker."""
+    return FIXED_COLOR_OPTIONS.get(hw_type)
+
+
 def quantize_color_for_hardware(hex_color: str, hw_type: LedHardwareType) -> str:
     """Map an arbitrary RGB hex color to the closest color the physical LED can display."""
     r, g, b = hex_to_rgb(hex_color)
@@ -423,9 +436,6 @@ def quantize_color_for_hardware(hex_color: str, hw_type: LedHardwareType) -> str
     if hw_type == LedHardwareType.MONO_BLUE:
         return "#2A8CFF"
     if hw_type == LedHardwareType.BICOLOR_RB:
-        # Red vs Blue vs Magenta blend
-        if r > 120 and b > 120 and g < 140:
-            return "#CC33FF"
         return "#FF2A2A" if r >= b else "#2A8CFF"
     if hw_type == LedHardwareType.BICOLOR_RG:
         # Red vs Green vs Amber blend

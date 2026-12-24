@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
 from .bindings import compute_all_led_states
 from .ha_client import HomeAssistantClient
 from .models import AppSettings, DeviceInfo, HomeAssistantConfig, LedSpec, LedState, Profile
+from .sc_discovery import discover_passphrase
 from .sc_telemetry import TelemetryClient, TelemetrySimulator
 from .telemetry_signals import default_snapshot
 from .vkb_backend import RealVkbBackend, SimulatedVkbBackend, VkbBackend
@@ -57,6 +59,7 @@ class AppController:
         self._telemetry_client = TelemetryClient(
             on_snapshot=self._handle_snapshot,
             on_status=self._handle_status,
+            passphrase_provider=discover_passphrase,
         )
         self.ha_client = ha_client or HomeAssistantClient(
             config=settings.home_assistant,
@@ -65,9 +68,11 @@ class AppController:
             on_action_dispatched=on_ha_action,
         )
         self.simulator = TelemetrySimulator(on_snapshot=self._handle_snapshot)
-        self._status_state = "simulator" if settings.simulate_telemetry else "disconnected"
+        self._status_state = "simulator" if settings.simulate_telemetry else "waiting"
         self._status_message = (
-            "Telemetry Simulator active" if settings.simulate_telemetry else "Disconnected"
+            "Telemetry Simulator active"
+            if settings.simulate_telemetry
+            else f"Waiting for Star Citizen at {settings.sc_host}:{settings.sc_port}"
         )
 
         self._stop_event = threading.Event()
@@ -149,16 +154,19 @@ class AppController:
 
     def rescan_devices(self) -> list[DeviceInfo]:
         devices = self._backend.discover_devices()
-        # Merge custom LED specs from the active profile
+        # Merge custom LED specs from the active profile without mutating cached DeviceInfo objects
         merged: list[DeviceInfo] = []
         for dev in devices:
+            preset_leds = list(dev.leds)
             custom_list = self.profile.custom_leds.get(dev.device_key, [])
             if custom_list:
-                by_id = {spec.led_id: spec for spec in dev.leds}
+                by_id = {spec.led_id: spec for spec in preset_leds}
                 for spec in custom_list:
                     by_id[spec.led_id] = spec
-                dev.leds = [by_id[k] for k in sorted(by_id.keys())]
-            merged.append(dev)
+                final_leds = [by_id[k] for k in sorted(by_id.keys())]
+            else:
+                final_leds = preset_leds
+            merged.append(replace(dev, leds=final_leds))
         with self._lock:
             self._devices = merged
         if self._on_devices_changed:
@@ -200,9 +208,13 @@ class AppController:
 
     def remove_custom_led(self, device_key: str, led_id: int) -> None:
         if device_key in self.profile.custom_leds:
-            self.profile.custom_leds[device_key] = [
+            remaining = [
                 s for s in self.profile.custom_leds[device_key] if s.led_id != led_id
             ]
+            if remaining:
+                self.profile.custom_leds[device_key] = remaining
+            else:
+                del self.profile.custom_leds[device_key]
         self.rescan_devices()
         self.force_reevaluate()
 

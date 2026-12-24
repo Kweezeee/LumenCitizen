@@ -24,6 +24,6 @@ To verify standalone packaging locally:
 ```
 
 ## Guidelines
-- Never commit `config.local.json`, `lumencitizen.log`, tokens, passphrases, or generated `src/sc_proto/` files.
+- Never commit `config.local.json`, `lumencitizen.log`, tokens, or passphrases.
 - Keep unit tests passing (`pytest -v`) and add tests for new rules, device presets, or telemetry fields.
 - Keep hardware and Home Assistant calls non-blocking and resilient to disconnects.

@@ -14,12 +14,17 @@ hiddenimports = [
     "google.protobuf",
     "requests",
     "certifi",
-]
+] + collect_submodules("google.protobuf")
 
 # Bundle LumenCitizen icons and logo assets
 assets_dir = root / "assets"
 if assets_dir.exists():
     datas.append((str(assets_dir), "assets"))
+
+# Bundle third-party license notices (required by Star Citizen SDK Terms)
+notices_dir = root / "THIRD_PARTY_NOTICES"
+if notices_dir.exists():
+    datas.append((str(notices_dir), "THIRD_PARTY_NOTICES"))
 
 # Bundle hidapi native binaries so physical VKB USB LED control works standalone
 import hid  # noqa: F401
@@ -38,11 +43,12 @@ try:
 except Exception:
     pass
 
-# Bundle compiled Star Citizen protobuf stubs if present at build time
+# Bundle compiled Star Citizen protobuf stubs if present at build time (skip __pycache__)
 sc_proto_dir = root / "src" / "sc_proto"
 if sc_proto_dir.exists() and any(sc_proto_dir.rglob("*_pb2_grpc.py")):
-    datas.append((str(sc_proto_dir), "src/sc_proto"))
-    hiddenimports += collect_submodules("src.sc_proto")
+    for py_file in sc_proto_dir.rglob("*.py"):
+        rel_parent = py_file.relative_to(root).parent
+        datas.append((str(py_file), str(rel_parent)))
 
 icon_path = assets_dir / "LumenCitizen.ico"
 

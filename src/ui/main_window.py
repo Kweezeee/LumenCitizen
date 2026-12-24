@@ -439,16 +439,16 @@ class MainWindow(QMainWindow):
 
         top_note = QHBoxLayout()
         note = QLabel(
-            "Toggle switches below to simulate live Star Citizen ship telemetry. "
-            "Switch to real gRPC telemetry anytime in Settings."
+            "LumenCitizen auto-connects to Star Citizen when the game is running. "
+            "Use the controls below anytime to preview LEDs in Simulator mode."
         )
         note.setObjectName("Subtitle")
         note.setWordWrap(True)
         top_note.addWidget(note, 1)
         self.sim_mode_btn = QPushButton(
-            "Simulator Active" if self.settings.simulate_telemetry else "Enable Simulator"
+            "Switch to Live Auto-Connect" if self.settings.simulate_telemetry else "Auto-Connect Live (Active)"
         )
-        self.sim_mode_btn.clicked.connect(self._enable_simulator_mode)
+        self.sim_mode_btn.clicked.connect(self._toggle_telemetry_mode)
         top_note.addWidget(self.sim_mode_btn)
         sim_layout.addLayout(top_note)
 
@@ -782,6 +782,7 @@ class MainWindow(QMainWindow):
         styles = {
             "connected": ("#064E3B", "#6EE7B7", "● Telemetry: LIVE"),
             "simulator": ("#1E3A5F", "#7DD3FC", "● Telemetry: SIMULATOR"),
+            "waiting": ("#1E3A5F", "#93C5FD", "● Telemetry: Waiting for SC"),
             "connecting": ("#451A03", "#FCD34D", "● Telemetry: Connecting"),
             "error": ("#4C0519", "#FDA4AF", "● Telemetry: Error"),
             "disconnected": ("#1E293B", "#94A3B8", "● Telemetry: Off"),
@@ -1009,6 +1010,7 @@ class MainWindow(QMainWindow):
         hdr.addWidget(badge)
         vbox.addLayout(hdr)
 
+        custom_ids = {s.led_id for s in self.profile.custom_leds.get(dev.device_key, [])}
         for spec in dev.leds:
             row = QHBoxLayout()
             row.setSpacing(6)
@@ -1028,6 +1030,20 @@ class MainWindow(QMainWindow):
                 lambda _c=False, k=dev.device_key, lid=spec.led_id: self.controller.flash_led(k, lid)
             )
             row.addWidget(flash_btn)
+
+            if spec.led_id in custom_ids:
+                remove_btn = QPushButton("×")
+                remove_btn.setFixedSize(22, 22)
+                remove_btn.setObjectName("DangerButton")
+                remove_btn.setToolTip(f"Remove custom LED #{spec.led_id}")
+                remove_btn.setStyleSheet("font-size: 12px; padding: 0px; font-weight: 700;")
+                remove_btn.clicked.connect(
+                    lambda _c=False, k=dev.device_key, lid=spec.led_id, nm=spec.name: self._remove_custom_led(
+                        k, lid, nm
+                    )
+                )
+                row.addWidget(remove_btn)
+
             vbox.addLayout(row)
 
         return card
@@ -1120,7 +1136,12 @@ class MainWindow(QMainWindow):
             out_item = QTableWidgetItem(self._format_led_output(out_state))
             out_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             if out_state and out_state.enabled:
-                out_item.setForeground(QColor(out_state.color1))
+                shown_hex = (
+                    quantize_color_for_hardware(out_state.color1, led_spec.hw_type)
+                    if led_spec is not None
+                    else out_state.color1
+                )
+                out_item.setForeground(QColor(shown_hex))
             self.bindings_table.setItem(row, 5, out_item)
 
             prio_item = QTableWidgetItem(str(b.priority))
@@ -1131,6 +1152,7 @@ class MainWindow(QMainWindow):
         bindings = self._visible_bindings()
         if len(bindings) != self.bindings_table.rowCount():
             return
+        devices_by_key = {d.device_key: d for d in self.controller.get_devices()}
         for row, b in enumerate(bindings):
             val_item = self.bindings_table.item(row, 4)
             out_item = self.bindings_table.item(row, 5)
@@ -1139,7 +1161,17 @@ class MainWindow(QMainWindow):
             if out_item:
                 st = evaluate_binding(b, snapshot)
                 out_item.setText(self._format_led_output(st))
-                out_item.setForeground(QColor(st.color1 if st and st.enabled else "#64748B"))
+                if st and st.enabled:
+                    dev = devices_by_key.get(b.device_key)
+                    led_spec = dev.get_led(b.led_id) if dev else None
+                    shown_hex = (
+                        quantize_color_for_hardware(st.color1, led_spec.hw_type)
+                        if led_spec is not None
+                        else st.color1
+                    )
+                    out_item.setForeground(QColor(shown_hex))
+                else:
+                    out_item.setForeground(QColor("#64748B"))
 
     @staticmethod
     def _format_led_output(state: LedState | None) -> str:
@@ -1257,10 +1289,23 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ Simulator helpers
 
+    def _update_sim_mode_button(self) -> None:
+        self.sim_mode_btn.setText(
+            "Switch to Live Auto-Connect"
+            if self.settings.simulate_telemetry
+            else "Auto-Connect Live (Active)"
+        )
+
+    def _toggle_telemetry_mode(self) -> None:
+        self.settings.simulate_telemetry = not self.settings.simulate_telemetry
+        save_settings(self.settings)
+        self._update_sim_mode_button()
+        self.controller.restart_telemetry()
+
     def _enable_simulator_mode(self) -> None:
         self.settings.simulate_telemetry = True
         save_settings(self.settings)
-        self.sim_mode_btn.setText("Simulator Active")
+        self._update_sim_mode_button()
         self.controller.restart_telemetry()
 
     def _sim_set(self, signal_id: str, value: Any) -> None:
@@ -1293,6 +1338,25 @@ class MainWindow(QMainWindow):
             self.controller.add_or_update_custom_led(target_key, spec)
             save_profile(self.profile)
             self.statusBar().showMessage(f"Added custom LED #{spec.led_id} ({spec.name})", 4000)
+
+    def _remove_custom_led(self, device_key: str, led_id: int, led_name: str = "") -> None:
+        linked = [
+            b for b in self.profile.bindings
+            if b.device_key == device_key and b.led_id == led_id
+        ]
+        label = f"#{led_id} ({led_name})" if led_name else f"#{led_id}"
+        if linked:
+            ans = QMessageBox.question(
+                self,
+                "Remove Custom LED",
+                f"Custom LED {label} is used by {len(linked)} binding(s).\n\n"
+                "Remove this custom LED anyway? (Its bindings will remain until deleted.)",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self.controller.remove_custom_led(device_key, led_id)
+        save_profile(self.profile)
+        self.statusBar().showMessage(f"Removed custom LED {label}", 4000)
 
     # ------------------------------------------------------------ Profiles & Settings
 
@@ -1419,9 +1483,7 @@ class MainWindow(QMainWindow):
             self.settings = dlg.updated_settings()
             self.controller.settings = self.settings
             save_settings(self.settings)
-            self.sim_mode_btn.setText(
-                "Simulator Active" if self.settings.simulate_telemetry else "Enable Simulator"
-            )
+            self._update_sim_mode_button()
             if old_hw_sim != self.settings.simulate_hardware:
                 self.controller.set_hardware_simulation(self.settings.simulate_hardware)
             self.controller.restart_telemetry()

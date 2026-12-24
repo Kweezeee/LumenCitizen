@@ -3,6 +3,7 @@
 from src.models import LedHardwareType
 from src.vkb_catalog import (
     MODEL_PRESETS,
+    allowed_colors_for_hardware,
     build_device_key,
     default_dual_evo_devices,
     match_preset,
@@ -53,7 +54,20 @@ def test_color_quantization_for_vkb_hardware_types():
     assert quantize_color_for_hardware("#FFCC00", LedHardwareType.BICOLOR_RG) == "#FFAA00"
     assert quantize_color_for_hardware("#0044FF", LedHardwareType.BICOLOR_RB) == "#2A8CFF"
     assert quantize_color_for_hardware("#FF1122", LedHardwareType.BICOLOR_RB) == "#FF2A2A"
+    # Base RB LED strictly maps to Red or Blue (no magenta)
+    assert quantize_color_for_hardware("#CC33FF", LedHardwareType.BICOLOR_RB) == "#2A8CFF"
+    assert quantize_color_for_hardware("#FF00CC", LedHardwareType.BICOLOR_RB) == "#FF2A2A"
     assert quantize_color_for_hardware("#12ABEF", LedHardwareType.RGB) == "#12ABEF"
+
+
+def test_allowed_colors_for_hardware():
+    assert allowed_colors_for_hardware(LedHardwareType.BICOLOR_RB) == (
+        ("Red", "#FF2A2A"),
+        ("Blue", "#2A8CFF"),
+    )
+    assert allowed_colors_for_hardware(LedHardwareType.MONO_RED) == (("Red", "#FF2A2A"),)
+    assert allowed_colors_for_hardware(LedHardwareType.RGB) is None
+    assert allowed_colors_for_hardware(LedHardwareType.BICOLOR_RG) is None
 
 
 def test_rgb_to_vkb_tuple_scales_to_0_7():

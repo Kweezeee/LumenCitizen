@@ -66,3 +66,29 @@ def test_simulator_toggle_transitions_immediately_to_deploying():
     assert received[-1]["flight.gear"] == "DEPLOYING"
     sim.toggle_deployment("flight.gear", transition_seconds=5.0)
     assert received[-1]["flight.gear"] == "RETRACTING"
+
+
+def test_builtin_compiled_proto_stubs_load_and_handle_optional_health():
+    from src.sc_telemetry import detect_compiled_proto_modules
+
+    pb2, grpc_mod, msg = detect_compiled_proto_modules()
+    assert pb2 is not None and grpc_mod is not None, msg
+    assert hasattr(pb2, "TelemetryStreamRequest")
+    assert hasattr(grpc_mod, "GameTelemetryServiceStub")
+
+    # Build a real protobuf message WITHOUT optional health set — must NOT read as 0.0!
+    resp = pb2.TelemetryStreamResponse()
+    resp.vehicle.state.name = "Aegis Gladius"
+    resp.vehicle.state.lights_enabled = True
+    resp.vehicle.state.master_mode.mode = 1  # NAVIGATION
+    resp.vehicle.state.flight.state.gear = 3  # DEPLOYED
+    resp.vehicle.state.flight.settings.ifcs_coupled.active = False
+
+    snap = extract_snapshot_from_response(resp)
+    assert snap["vehicle.in_vehicle"] is True
+    assert snap["vehicle.name"] == "Aegis Gladius"
+    assert snap["vehicle.lights_enabled"] is True
+    assert snap["vehicle.health"] == 1.0  # Unset optional field keeps default, not 0.0
+    assert snap["vehicle.master_mode"] == "NAVIGATION"
+    assert snap["flight.gear"] == "DEPLOYED"
+    assert snap["ifcs.coupled"] is False

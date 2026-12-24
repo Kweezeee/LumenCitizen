@@ -2,7 +2,7 @@
   "sc_host": "127.0.0.1",
   "sc_port": 2942,
   "sc_passphrase": "",
-  "simulate_telemetry": true,
+  "simulate_telemetry": false,
   "simulate_hardware": false,
   "update_rate_hz": 10,
   "restore_leds_on_exit": true,

@@ -15,8 +15,8 @@ build/
 config.local.json
 profiles/*.json
 
-# Generated Star Citizen protobuf stubs (version-specific to game patch)
-src/sc_proto/
+# Optional local override for newer Star Citizen proto dumps stays outside src/sc_proto/
+# (built-in official sc.game.telemetry.v1 stubs in src/sc_proto/ are tracked for zero-setup builds)
 
 # Logs, locks & OS junk
 *.log

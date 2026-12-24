@@ -28,7 +28,7 @@
    - A single-instance lock prevents accidentally launching duplicate copies.
 5. Open the **Telemetry & Simulator** tab first and click **Toggle Landing Gear** to preview your bindings right away.
 
-> **Everything bundled inside `LumenCitizen.exe`:** Python runtime, PySide6/Qt UI, `hidapi` + built-in VKB Feature Report `0x59` LED driver, `requests` + `certifi` for Home Assistant (HTTP/HTTPS), `grpcio` + `protobuf` for Star Citizen telemetry, logo/icon assets, and the built-in simulator.
+> **Everything bundled inside `LumenCitizen.exe`:** Python runtime, PySide6/Qt UI, `hidapi` + built-in VKB Feature Report `0x59` LED driver, `requests` + `certifi` for Home Assistant (HTTP/HTTPS), `grpcio` + `protobuf` + **built-in official Star Citizen `sc.game.telemetry.v1` stubs**, logo/icon assets, and the built-in simulator.
 >
 > *(The only external file ever needed for **live** Star Citizen telemetry is the patch-specific `sc_proto\` folder described below, because CIG updates the telemetry schema between game patches.)*
 
@@ -57,20 +57,20 @@
 
 ---
 
-## Connecting to Live Star Citizen Telemetry
+## Connecting to Live Star Citizen Telemetry (Zero Manual Setup)
 
-1. Place compiled Star Citizen telemetry stubs (`*_pb2.py` / `*_pb2_grpc.py` matching your current game patch) in a `sc_proto\` folder right next to `LumenCitizen.exe` (or `src\sc_proto\` when running from source).
-   - Generate them from [`cig-oss/starcitizen-sdk`](https://github.com/cig-oss/starcitizen-sdk) (`crates/sc-telemetry-proto/proto/`) or dump them from your local build with [`Purzifal/sc_make_proto`](https://github.com/Purzifal/sc_make_proto), then run:
-     ```powershell
-     .\scripts\compile_proto.ps1 -ProtoDir "C:\path\to\proto"
-     ```
-2. Inside Star Citizen, open the console (`~`) and run:
-   ```text
-   server.game.telemetry.enabled 1
-   ```
-3. Copy your **telemetry passphrase** from **Options → Comms / FOIP / Head Tracking**.
-4. In LumenCitizen, click **⚙ Settings**, uncheck **Use Built-in Telemetry Simulator**, confirm `127.0.0.1:2942`, paste your passphrase, and click **OK**.
-5. Uncheck **Simulate VKB Hardware** when using physical VKB sticks.
+**No `.proto` downloads, no compiling, no copy-pasting passphrases, and no toggling simulator mode:**
+
+1. Launch **`LumenCitizen.exe`** — it **automatically**:
+   - Uses the built-in compiled `sc.game.telemetry.v1` telemetry stubs.
+   - Detects your VKB sticks directly (no need to uncheck simulation).
+   - Finds your Star Citizen install (`LIVE`, `PTU`, `EPTU`, `HOTFIX`, `TECH-PREVIEW`) and reads your `GameTelemetryPassphrase` automatically from `attributes.xml` (re-reading it if it ever changes).
+   - Waits quietly in **Auto-Connect Live** mode and switches to **`● Telemetry: LIVE`** the moment Star Citizen starts.
+2. **One-time game toggle (if Star Citizen hasn't turned telemetry on yet):** Open **⚙ Settings** in LumenCitizen and click **`Enable Telemetry in LIVE user.cfg`** (adds `server.game.telemetry.enabled = 1` safely without overwriting your existing `user.cfg`). Restart Star Citizen once if it was already open.
+
+> *Testing without the game open?* Use any control in the **Telemetry & Simulator** tab to preview LEDs right away, then click **Switch to Live Auto-Connect** anytime.
+>
+> *Future patch override (optional):* If a brand-new Star Citizen patch changes the telemetry schema before a new LumenCitizen release, you can drop updated `*_pb2.py` / `*_pb2_grpc.py` files into a `sc_proto\` folder right next to `LumenCitizen.exe` and they automatically take priority over the built-in stubs.
 
 ---
 
@@ -151,3 +151,5 @@ git push origin v1.0.0
 Contributions (especially VKB device presets and new telemetry signals) are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Released under the [MIT License](LICENSE).
+
+> **Third-Party Notice & Disclaimer:** LumenCitizen is an independent, free, non-commercial, unofficial community project and is neither endorsed nor supported by Roberts Space Industries (RSI) or Cloud Imperium Games (CIG). The bundled `sc.game.telemetry.v1` schemas (`proto/` and compiled `src/sc_proto/`) originate from [`cig-oss/starcitizen-sdk`](https://github.com/cig-oss/starcitizen-sdk) and remain governed by the [Star Citizen Developer Terms and Licence](THIRD_PARTY_NOTICES/STAR_CITIZEN_SDK_LICENSE.txt).

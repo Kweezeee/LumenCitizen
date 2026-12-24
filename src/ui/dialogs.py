@@ -42,9 +42,14 @@ from ..models import (
     LedState,
     Operator,
 )
+from ..sc_discovery import detect_sc_telemetry_info, enable_telemetry_in_user_cfg
 from ..sc_telemetry import detect_compiled_proto_modules
 from ..telemetry_signals import SIGNAL_BY_ID, SIGNAL_CATALOG, SignalType
-from ..vkb_catalog import MODEL_PRESETS, quantize_color_for_hardware
+from ..vkb_catalog import (
+    MODEL_PRESETS,
+    allowed_colors_for_hardware,
+    quantize_color_for_hardware,
+)
 
 MODE_LABELS: dict[LedMode, str] = {
     LedMode.OFF: "Off",
@@ -96,6 +101,7 @@ class BindingEditorDialog(QDialog):
         self._device_by_key = {d.device_key: d for d in devices}
         self._binding_id = binding.binding_id if binding else new_binding_id()
         self._on_flash_led = on_flash_led
+        self._updating_leds = False
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
@@ -126,7 +132,7 @@ class BindingEditorDialog(QDialog):
         led_row = QHBoxLayout()
         self.led_combo = QComboBox()
         self.led_combo.setMinimumWidth(260)
-        self.led_combo.currentIndexChanged.connect(self._update_led_hint)
+        self.led_combo.currentIndexChanged.connect(self._on_led_changed)
         self.flash_btn = QPushButton("Identify / Flash LED")
         self.flash_btn.clicked.connect(self._flash_selected_led)
         led_row.addWidget(self.led_combo, 1)
@@ -232,23 +238,40 @@ class BindingEditorDialog(QDialog):
                 return spec.hw_type
         return LedHardwareType.RGB
 
-    def _refresh_leds(self, _index: int = 0, initial_led_id: int | None = None) -> None:
-        self.led_combo.clear()
-        dev_key = self.device_combo.currentData()
-        dev = self._device_by_key.get(dev_key)
-        if dev and dev.leds:
-            for spec in dev.leds:
-                hw = spec.hw_type.value.replace("_", " ").upper()
-                self.led_combo.addItem(f"#{spec.led_id} — {spec.name} ({hw})", spec.led_id)
-        else:
-            for i in range(16):
-                self.led_combo.addItem(f"LED #{i}", i)
+    def _default_color_for_current_led(self) -> str:
+        hw_type = self._current_hw_type()
+        allowed = allowed_colors_for_hardware(hw_type)
+        if allowed:
+            return allowed[0][1]
+        return "#00E65A"
 
-        if initial_led_id is not None:
-            idx = self.led_combo.findData(initial_led_id)
-            if idx >= 0:
-                self.led_combo.setCurrentIndex(idx)
+    def _refresh_leds(self, _index: int = 0, initial_led_id: int | None = None) -> None:
+        self._updating_leds = True
+        try:
+            self.led_combo.clear()
+            dev_key = self.device_combo.currentData()
+            dev = self._device_by_key.get(dev_key)
+            if dev and dev.leds:
+                for spec in dev.leds:
+                    hw = spec.hw_type.value.replace("_", " ").upper()
+                    self.led_combo.addItem(f"#{spec.led_id} — {spec.name} ({hw})", spec.led_id)
+            else:
+                for i in range(16):
+                    self.led_combo.addItem(f"LED #{i}", i)
+
+            if initial_led_id is not None:
+                idx = self.led_combo.findData(initial_led_id)
+                if idx >= 0:
+                    self.led_combo.setCurrentIndex(idx)
+        finally:
+            self._updating_leds = False
+        self._on_led_changed()
+
+    def _on_led_changed(self) -> None:
+        if self._updating_leds:
+            return
         self._update_led_hint()
+        self._refresh_rule_color_widgets()
 
     def _update_led_hint(self) -> None:
         dev_key = self.device_combo.currentData()
@@ -263,11 +286,15 @@ class BindingEditorDialog(QDialog):
             return
         extra = ""
         if spec.hw_type == LedHardwareType.BICOLOR_RB:
-            extra = " (Hardware displays Red / Blue — other colors auto-map to nearest)"
+            extra = " (Hardware supports Red or Blue only — color picker disabled)"
         elif spec.hw_type == LedHardwareType.BICOLOR_RG:
             extra = " (Hardware displays Red / Green / Amber — other colors auto-map to nearest)"
         elif spec.hw_type == LedHardwareType.MONO_RED:
-            extra = " (Hardware is single-color Red)"
+            extra = " (Hardware supports Red or Off only — color picker disabled)"
+        elif spec.hw_type == LedHardwareType.MONO_GREEN:
+            extra = " (Hardware supports Green or Off only — color picker disabled)"
+        elif spec.hw_type == LedHardwareType.MONO_BLUE:
+            extra = " (Hardware supports Blue or Off only — color picker disabled)"
         self.led_hint.setText(f"{spec.description}{extra}")
 
     def _on_signal_changed(self) -> None:
@@ -293,12 +320,15 @@ class BindingEditorDialog(QDialog):
         if not self.name_edit.text().strip():
             self.name_edit.setText(sig.label)
 
+        hw_type = self._current_hw_type()
+        default_col = self._default_color_for_current_led()
+
         if sig.signal_type == SignalType.BOOL:
             self._append_rule_row(
                 BindingRule(
                     operator=Operator.IS_TRUE,
-                    label="ON -> Solid Green",
-                    state=LedState(enabled=True, mode=LedMode.SOLID, color1="#00E65A"),
+                    label="ON -> Solid",
+                    state=LedState(enabled=True, mode=LedMode.SOLID, color1=default_col),
                 )
             )
             self._append_rule_row(
@@ -315,10 +345,11 @@ class BindingEditorDialog(QDialog):
                     st = LedState.off()
                     lbl = f"{val} -> Off"
                 elif val in ("DEPLOYING", "RETRACTING"):
-                    st = LedState(enabled=True, mode=LedMode.BLINK_SLOW, color1="#FFAA00")
-                    lbl = f"{val} -> Blink Amber"
+                    col = quantize_color_for_hardware("#FFAA00", hw_type)
+                    st = LedState(enabled=True, mode=LedMode.BLINK_SLOW, color1=col)
+                    lbl = f"{val} -> Blink"
                 else:
-                    col = palette[i % len(palette)]
+                    col = quantize_color_for_hardware(palette[i % len(palette)], hw_type)
                     st = LedState(enabled=True, mode=LedMode.SOLID, color1=col)
                     lbl = f"{val} -> Solid"
                 self._append_rule_row(
@@ -330,14 +361,18 @@ class BindingEditorDialog(QDialog):
                     operator=Operator.LT,
                     value=0.35,
                     label="Low -> Blink Red",
-                    state=LedState(enabled=True, mode=LedMode.BLINK_FAST, color1="#FF2A2A"),
+                    state=LedState(
+                        enabled=True,
+                        mode=LedMode.BLINK_FAST,
+                        color1=quantize_color_for_hardware("#FF2A2A", hw_type),
+                    ),
                 )
             )
             self._append_rule_row(
                 BindingRule(
                     operator=Operator.DEFAULT,
-                    label="Normal -> Solid Green",
-                    state=LedState(enabled=True, mode=LedMode.SOLID, color1="#00E65A"),
+                    label="Normal -> Solid",
+                    state=LedState(enabled=True, mode=LedMode.SOLID, color1=default_col),
                 )
             )
 
@@ -366,11 +401,103 @@ class BindingEditorDialog(QDialog):
         edit.setPlaceholderText("(value)")
         return edit
 
+    def _create_color_widget(self, hex_col: str, enabled: bool) -> QWidget:
+        hw_type = self._current_hw_type()
+        allowed = allowed_colors_for_hardware(hw_type)
+        effective_hex = (
+            quantize_color_for_hardware(hex_col, hw_type) if enabled else "#000000"
+        )
+        if effective_hex == "#000000" and allowed:
+            effective_hex = allowed[0][1]
+
+        if allowed is not None:
+            combo = QComboBox()
+            combo.setMinimumWidth(96)
+            for label, opt_hex in allowed:
+                combo.addItem(label, opt_hex)
+            idx = combo.findData(effective_hex)
+            if idx < 0:
+                idx = 0
+            combo.setCurrentIndex(idx)
+            combo.setEnabled(enabled)
+            # Keep color indicator style matched to the selected fixed hardware color
+            combo.currentIndexChanged.connect(
+                lambda _i, c=combo: c.setStyleSheet(
+                    _color_button_style(str(c.currentData())) if c.isEnabled() else ""
+                )
+            )
+            if enabled:
+                combo.setStyleSheet(_color_button_style(str(combo.currentData())))
+            return combo
+
+        btn_hex = effective_hex if enabled else "#000000"
+        color_btn = QPushButton(btn_hex)
+        color_btn.setProperty("hex_color", btn_hex)
+        color_btn.setStyleSheet(_color_button_style(btn_hex))
+        color_btn.setEnabled(enabled)
+        color_btn.clicked.connect(lambda _checked=False, b=color_btn: self._pick_color(b))
+        return color_btn
+
+    def _read_color_hex_from_widget(self, widget: QWidget | None) -> str:
+        if isinstance(widget, QComboBox):
+            return str(widget.currentData() or self._default_color_for_current_led())
+        if isinstance(widget, QPushButton):
+            return str(widget.property("hex_color") or self._default_color_for_current_led())
+        return self._default_color_for_current_led()
+
+    def _refresh_rule_color_widgets(self) -> None:
+        for row in range(self.rules_table.rowCount()):
+            on_holder = self.rules_table.cellWidget(row, 2)
+            on_check = on_holder.findChild(QCheckBox) if on_holder else None
+            mode_combo = self.rules_table.cellWidget(row, 3)
+            old_widget = self.rules_table.cellWidget(row, 4)
+            enabled = bool(on_check.isChecked()) if on_check else False
+            current_hex = self._read_color_hex_from_widget(old_widget)
+            new_widget = self._create_color_widget(current_hex, enabled)
+            self.rules_table.setCellWidget(row, 4, new_widget)
+            if on_check is not None and isinstance(mode_combo, QComboBox):
+                self._connect_on_toggle(on_check, mode_combo, new_widget)
+
+    def _connect_on_toggle(
+        self,
+        on_check: QCheckBox,
+        mode_combo: QComboBox,
+        color_widget: QWidget,
+    ) -> None:
+        old_slot = getattr(on_check, "_lumen_toggle_slot", None)
+        if old_slot is not None:
+            try:
+                on_check.toggled.disconnect(old_slot)
+            except (TypeError, RuntimeError):
+                pass
+
+        def _toggle_on(checked: bool, mc=mode_combo, cw=color_widget) -> None:
+            mc.setEnabled(checked)
+            cw.setEnabled(checked)
+            if checked and mc.currentData() == LedMode.OFF:
+                idx = mc.findData(LedMode.SOLID)
+                if idx >= 0:
+                    mc.setCurrentIndex(idx)
+            if isinstance(cw, QComboBox):
+                cw.setStyleSheet(
+                    _color_button_style(str(cw.currentData())) if checked else ""
+                )
+            elif isinstance(cw, QPushButton):
+                if checked and cw.property("hex_color") == "#000000":
+                    default_col = self._default_color_for_current_led()
+                    cw.setProperty("hex_color", default_col)
+                    cw.setText(default_col)
+                    cw.setStyleSheet(_color_button_style(default_col))
+
+        setattr(on_check, "_lumen_toggle_slot", _toggle_on)
+        on_check.toggled.connect(_toggle_on)
+
     def _append_rule_row(self, rule: BindingRule | None = None) -> None:
+        default_col = self._default_color_for_current_led()
         r = rule or BindingRule(
             operator=Operator.EQ,
             value="",
-            state=LedState(enabled=True, mode=LedMode.SOLID, color1="#00E65A"),
+            state=LedState(enabled=True, mode=LedMode.SOLID, color1=default_col),
         )
         row = self.rules_table.rowCount()
         self.rules_table.insertRow(row)
@@ -411,26 +538,10 @@ class BindingEditorDialog(QDialog):
         self.rules_table.setCellWidget(row, 3, mode_combo)
 
         hex_col = r.state.color1 if r.state.enabled else "#000000"
-        color_btn = QPushButton(hex_col)
-        color_btn.setProperty("hex_color", hex_col)
-        color_btn.setStyleSheet(_color_button_style(hex_col))
-        color_btn.setEnabled(r.state.enabled)
-        color_btn.clicked.connect(lambda _checked=False, b=color_btn: self._pick_color(b))
-        self.rules_table.setCellWidget(row, 4, color_btn)
+        color_widget = self._create_color_widget(hex_col, r.state.enabled)
+        self.rules_table.setCellWidget(row, 4, color_widget)
 
-        def _toggle_on(checked: bool, mc=mode_combo, cb=color_btn) -> None:
-            mc.setEnabled(checked)
-            cb.setEnabled(checked)
-            if checked and mc.currentData() == LedMode.OFF:
-                idx = mc.findData(LedMode.SOLID)
-                if idx >= 0:
-                    mc.setCurrentIndex(idx)
-            if checked and cb.property("hex_color") == "#000000":
-                cb.setProperty("hex_color", "#00E65A")
-                cb.setText("#00E65A")
-                cb.setStyleSheet(_color_button_style("#00E65A"))
-
-        on_check.toggled.connect(_toggle_on)
+        self._connect_on_toggle(on_check, mode_combo, color_widget)
 
         label_item = QTableWidgetItem(r.label)
         self.rules_table.setItem(row, 5, label_item)
@@ -468,18 +579,18 @@ class BindingEditorDialog(QDialog):
         led_id = int(self.led_combo.currentData())
         signal_id = str(self.signal_combo.currentData())
 
+        hw_type = self._current_hw_type()
         rules: list[BindingRule] = []
         for row in range(self.rules_table.rowCount()):
             op_combo = self.rules_table.cellWidget(row, 0)
             val_widget = self.rules_table.cellWidget(row, 1)
             on_holder = self.rules_table.cellWidget(row, 2)
             mode_combo = self.rules_table.cellWidget(row, 3)
-            color_btn = self.rules_table.cellWidget(row, 4)
+            color_widget = self.rules_table.cellWidget(row, 4)
             label_item = self.rules_table.item(row, 5)
 
             assert isinstance(op_combo, QComboBox)
             assert isinstance(mode_combo, QComboBox)
-            assert isinstance(color_btn, QPushButton)
             on_check = on_holder.findChild(QCheckBox)
             enabled = bool(on_check.isChecked()) if on_check else False
 
@@ -494,11 +605,12 @@ class BindingEditorDialog(QDialog):
                     value = val_widget.text().strip()
 
             mode = LedMode(mode_combo.currentData()) if enabled else LedMode.OFF
-            color_hex = str(color_btn.property("hex_color") or "#00E65A")
+            raw_hex = self._read_color_hex_from_widget(color_widget)
+            color_hex = quantize_color_for_hardware(raw_hex, hw_type) if enabled else "#000000"
             state = LedState(
                 enabled=enabled,
                 mode=mode,
-                color1=color_hex if enabled else "#000000",
+                color1=color_hex,
                 color_mode=LedColorMode.COLOR1,
             )
             rules.append(
@@ -529,17 +641,37 @@ class SettingsDialog(QDialog):
     def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(520, 420)
+        self.resize(560, 520)
         self._settings = settings
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
 
+        # Auto-detected Star Citizen group
+        auto_box = QGroupBox("Automatic Star Citizen Telemetry Setup")
+        auto_layout = QVBoxLayout(auto_box)
+        self._sc_auto_label = QLabel("")
+        self._sc_auto_label.setWordWrap(True)
+        self._sc_auto_label.setObjectName("Subtitle")
+        auto_layout.addWidget(self._sc_auto_label)
+
+        auto_btns = QHBoxLayout()
+        self._auto_enable_btn = QPushButton("Enable Telemetry in Star Citizen (user.cfg)")
+        self._auto_enable_btn.setObjectName("PrimaryButton")
+        self._auto_enable_btn.clicked.connect(self._auto_enable_sc_telemetry)
+        self._rescan_sc_btn = QPushButton("Rescan Install")
+        self._rescan_sc_btn.clicked.connect(self._refresh_sc_detection)
+        auto_btns.addWidget(self._auto_enable_btn)
+        auto_btns.addWidget(self._rescan_sc_btn)
+        auto_btns.addStretch()
+        auto_layout.addLayout(auto_btns)
+        root.addWidget(auto_box)
+
         # Star Citizen Telemetry group
-        sc_box = QGroupBox("Star Citizen Telemetry API (gRPC)")
+        sc_box = QGroupBox("Star Citizen Telemetry Connection (optional overrides)")
         sc_form = QFormLayout(sc_box)
 
-        self.sim_telemetry_check = QCheckBox("Use Built-in Telemetry Simulator (no game needed)")
+        self.sim_telemetry_check = QCheckBox("Use Built-in Telemetry Simulator (test without Star Citizen)")
         self.sim_telemetry_check.setChecked(settings.simulate_telemetry)
         self.sim_telemetry_check.toggled.connect(self._toggle_sc_fields)
         sc_form.addRow(self.sim_telemetry_check)
@@ -550,7 +682,7 @@ class SettingsDialog(QDialog):
         self.port_spin.setValue(settings.sc_port)
         self.passphrase_edit = QLineEdit(settings.sc_passphrase)
         self.passphrase_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.passphrase_edit.setPlaceholderText("Copy from SC Options -> Comms / Telemetry")
+        self.passphrase_edit.setPlaceholderText("Leave blank to auto-read from Star Citizen attributes.xml")
 
         sc_form.addRow("Host:", self.host_edit)
         sc_form.addRow("Port:", self.port_spin)
@@ -587,6 +719,7 @@ class SettingsDialog(QDialog):
 
         root.addWidget(hw_box)
 
+        self._refresh_sc_detection()
         self._toggle_sc_fields(settings.simulate_telemetry)
 
         buttons = QDialogButtonBox(
@@ -595,6 +728,59 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def _refresh_sc_detection(self) -> None:
+        info = detect_sc_telemetry_info()
+        self._detected_sc_info = info
+        if info is None:
+            self._sc_auto_label.setText(
+                "No local Star Citizen installation detected yet. "
+                "LumenCitizen will still auto-connect on 127.0.0.1:2942 once the game runs."
+            )
+            self._auto_enable_btn.setEnabled(False)
+            return
+
+        cfg_state = (
+            "Enabled" if info.telemetry_configured
+            else "Not enabled yet (click button below to add server.game.telemetry.enabled = 1)"
+        )
+        auth_state = (
+            f"Auto-detected from {info.passphrase_source}"
+            if info.passphrase
+            else "Generated automatically by Star Citizen on next launch with telemetry enabled"
+        )
+        self._sc_auto_label.setText(
+            f"Detected: Star Citizen {info.channel_name} ({info.channel_dir})\n"
+            f"Telemetry config: {cfg_state}\n"
+            f"Passphrase: {auth_state}"
+        )
+        self._auto_enable_btn.setEnabled(not bool(info.telemetry_enabled_in_cfg))
+        self._auto_enable_btn.setText(
+            "Already Enabled in user.cfg"
+            if info.telemetry_enabled_in_cfg
+            else f"Enable Telemetry in {info.channel_name} user.cfg"
+        )
+
+    def _auto_enable_sc_telemetry(self) -> None:
+        info = self._detected_sc_info
+        if info is None:
+            return
+        try:
+            cfg_path = enable_telemetry_in_user_cfg(info.channel_dir)
+            QMessageBox.information(
+                self,
+                "Star Citizen Telemetry Enabled",
+                f"Updated:\n{cfg_path}\n\n"
+                "If Star Citizen is currently running, restart it once so telemetry starts automatically "
+                "and generates your passphrase (LumenCitizen will read it automatically).",
+            )
+            self._refresh_sc_detection()
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Could Not Update user.cfg",
+                f"Failed writing to {info.user_cfg_path}:\n{exc}",
+            )
 
     def _toggle_sc_fields(self, simulating: bool) -> None:
         self.host_edit.setEnabled(not simulating)

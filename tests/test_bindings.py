@@ -86,3 +86,67 @@ def test_default_fallback_triggers_after_non_matching_rules():
     )
     assert evaluate_binding(b, {"flight.gear": "DEPLOYED"}).color1 == "#00FF00"
     assert evaluate_binding(b, {"flight.gear": "UNKNOWN"}).color1 == "#112233"
+
+
+def test_binding_editor_restricts_base_and_hat_led_colors(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
+    from src.ui.dialogs import BindingEditorDialog
+    from src.vkb_catalog import default_dual_evo_devices
+
+    _app = QApplication.instance() or QApplication([])
+    devices = default_dual_evo_devices()
+    dlg = BindingEditorDialog(devices=devices, default_device_key=devices[0].device_key)
+
+    # Switch to Base LED #0 (BICOLOR_RB) -> Red/Blue combo only, no color picker
+    idx_base = dlg.led_combo.findData(0)
+    assert idx_base >= 0
+    dlg.led_combo.setCurrentIndex(idx_base)
+    w_base = dlg.rules_table.cellWidget(1, 4)
+    assert isinstance(w_base, QComboBox)
+    assert [w_base.itemText(i) for i in range(w_base.count())] == ["Red", "Blue"]
+    built_base = dlg.build_binding()
+    assert built_base.rules[0].state.enabled is False
+    assert built_base.rules[0].state.color1 == "#000000"
+    assert built_base.rules[1].state.color1 in ("#FF2A2A", "#2A8CFF")
+
+    # Switch to Grip Hat LED #11 (MONO_RED) -> Red only combo, no color picker
+    idx_hat = dlg.led_combo.findData(11)
+    assert idx_hat >= 0
+    dlg.led_combo.setCurrentIndex(idx_hat)
+    w_hat = dlg.rules_table.cellWidget(1, 4)
+    assert isinstance(w_hat, QComboBox)
+    assert [w_hat.itemText(i) for i in range(w_hat.count())] == ["Red"]
+    built_hat = dlg.build_binding()
+    assert built_hat.rules[0].state.enabled is False
+    assert built_hat.rules[0].state.color1 == "#000000"
+    assert built_hat.rules[1].state.color1 == "#FF2A2A"
+
+    # Switch to Grip Center LED #10 (RGB) -> full color picker button
+    idx_rgb = dlg.led_combo.findData(10)
+    assert idx_rgb >= 0
+    dlg.led_combo.setCurrentIndex(idx_rgb)
+    w_rgb = dlg.rules_table.cellWidget(1, 4)
+    assert isinstance(w_rgb, QPushButton)
+
+
+def test_controller_add_and_remove_custom_led():
+    from src.controller import AppController
+    from src.models import AppSettings, LedHardwareType, LedSpec
+    from src.storage import build_default_dual_evo_profile
+
+    ctrl = AppController(
+        settings=AppSettings(simulate_hardware=True, simulate_telemetry=True),
+        profile=build_default_dual_evo_profile(),
+    )
+    ctrl.rescan_devices()
+    dev_key = ctrl.get_devices()[0].device_key
+
+    spec = LedSpec(led_id=15, name="SEM Custom", hw_type=LedHardwareType.BICOLOR_RG, group="Custom")
+    ctrl.add_or_update_custom_led(dev_key, spec)
+    assert ctrl.get_devices()[0].get_led(15) is not None
+    assert dev_key in ctrl.profile.custom_leds
+
+    ctrl.remove_custom_led(dev_key, 15)
+    assert ctrl.get_devices()[0].get_led(15) is None
+    assert dev_key not in ctrl.profile.custom_leds

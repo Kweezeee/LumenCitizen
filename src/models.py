@@ -466,7 +466,7 @@ class AppSettings:
     sc_host: str = "127.0.0.1"
     sc_port: int = 2942
     sc_passphrase: str = ""
-    simulate_telemetry: bool = True
+    simulate_telemetry: bool = False
     simulate_hardware: bool = False
     update_rate_hz: int = 10
     restore_leds_on_exit: bool = True
@@ -487,7 +487,7 @@ class AppSettings:
             sc_host=str(data.get("sc_host", "127.0.0.1")),
             sc_port=int(data.get("sc_port", 2942)),
             sc_passphrase=str(data.get("sc_passphrase", "")),
-            simulate_telemetry=bool(data.get("simulate_telemetry", True)),
+            simulate_telemetry=bool(data.get("simulate_telemetry", False)),
             simulate_hardware=bool(data.get("simulate_hardware", False)),
             update_rate_hz=max(1, min(30, int(data.get("update_rate_hz", 10)))),
             restore_leds_on_exit=bool(data.get("restore_leds_on_exit", True)),

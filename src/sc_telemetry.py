@@ -30,13 +30,18 @@ def _candidate_proto_dirs() -> list[Path]:
     return dirs
 
 
-def _nested_get(obj: Any, *attrs: str, default: Any = None) -> Any:
-    cur = obj
-    for attr in attrs:
-        if cur is None or not hasattr(cur, attr):
-            return default
-        cur = getattr(cur, attr)
-    return cur
+def _optional_get(obj: Any, attr: str, default: Any = None) -> Any:
+    """Read a protobuf attribute, returning default if an optional/message field is unset."""
+    if obj is None or not hasattr(obj, attr):
+        return default
+    if hasattr(obj, "HasField"):
+        try:
+            if not obj.HasField(attr):
+                return default
+        except ValueError:
+            # Non-optional scalar/repeated field in proto3 — fall through to getattr
+            pass
+    return getattr(obj, attr)
 
 
 def _enum_name(msg: Any, field_name: str, raw_val: Any) -> str | None:
@@ -84,73 +89,65 @@ def extract_snapshot_from_response(response: Any) -> dict[str, Any]:
     """
     snap = default_snapshot()
 
-    vehicle_frame = _nested_get(response, "vehicle")
-    has_vehicle = False
-    if vehicle_frame is not None:
-        if hasattr(response, "HasField"):
-            try:
-                has_vehicle = bool(response.HasField("vehicle"))
-            except ValueError:
-                has_vehicle = True
-        else:
-            has_vehicle = True
+    vehicle_frame = _optional_get(response, "vehicle")
+    has_vehicle = vehicle_frame is not None
 
     snap["vehicle.in_vehicle"] = has_vehicle
     if not has_vehicle:
         snap["vehicle.name"] = "On Foot / Menu"
         return snap
 
-    state = _nested_get(vehicle_frame, "state")
+    state = _optional_get(vehicle_frame, "state")
     if state is not None:
-        name = _nested_get(state, "name") or _nested_get(state, "class_name")
+        name = _optional_get(state, "name") or _optional_get(state, "class_name")
         if name:
             snap["vehicle.name"] = str(name)
-        lights = _nested_get(state, "lights_enabled")
+        lights = _optional_get(state, "lights_enabled")
         if lights is not None:
             snap["vehicle.lights_enabled"] = bool(lights)
-        health = _nested_get(state, "health")
+        health = _optional_get(state, "health")
         if health is not None:
             snap["vehicle.health"] = max(0.0, min(1.0, float(health)))
 
         # Master mode
-        mm = _nested_get(state, "master_mode")
+        mm = _optional_get(state, "master_mode")
         if mm is not None:
-            mm_raw = _nested_get(mm, "mode")
+            mm_raw = _optional_get(mm, "mode")
             if mm_raw is None:
                 mm_raw = mm
             mm_name = _enum_name(mm if hasattr(mm, "DESCRIPTOR") else state, "mode", mm_raw)
-            if mm_name:
+            if mm_name and mm_name != "VEHICLE_MASTER_MODE_UNSPECIFIED":
                 snap["vehicle.master_mode"] = mm_name
 
         # Power states
-        power = _nested_get(state, "power")
+        power = _optional_get(state, "power")
         if power is not None:
             for field_name in ("powerplants", "engines", "weapons", "coolers", "life_support"):
-                val = _nested_get(power, field_name)
+                val = _optional_get(power, field_name)
                 if val is not None:
                     snap[f"power.{field_name}"] = bool(val)
 
         # Flight state & settings
-        flight = _nested_get(state, "flight")
-        f_state = _nested_get(flight, "state")
+        flight = _optional_get(state, "flight")
+        f_state = _optional_get(flight, "state")
         if f_state is not None:
-            landed = _nested_get(f_state, "is_landed")
+            landed = _optional_get(f_state, "is_landed")
             if landed is not None:
                 snap["flight.is_landed"] = bool(landed)
 
-            gear_raw = _nested_get(f_state, "gear")
+            gear_raw = _optional_get(f_state, "gear")
             if gear_raw is not None:
                 gear_name = _enum_name(f_state, "gear", gear_raw)
-                if gear_name:
+                if gear_name and gear_name != "VEHICLE_COMPONENT_DEPLOYMENT_STATE_UNSPECIFIED":
                     snap["flight.gear"] = gear_name
 
-            vtol_raw = _nested_get(f_state, "vtol")
+            vtol_raw = _optional_get(f_state, "vtol")
             if vtol_raw is not None:
                 vtol_name = _enum_name(f_state, "vtol", vtol_raw)
-                if vtol_name:
+                if vtol_name and vtol_name != "VEHICLE_COMPONENT_DEPLOYMENT_STATE_UNSPECIFIED":
                     snap["flight.vtol"] = vtol_name
 
-        f_settings = _nested_get(flight, "settings") or _nested_get(f_state, "settings")
+        f_settings = _optional_get(flight, "settings") or _optional_get(f_state, "settings")
         if f_settings is not None:
             settings_map = (
                 ("ifcs_coupled", "ifcs.coupled"),
@@ -163,18 +160,18 @@ def extract_snapshot_from_response(response: Any) -> dict[str, Any]:
                 ("ifcs_proximity_assist_landing", "ifcs.proximity_assist_landing"),
             )
             for attr_name, signal_id in settings_map:
-                active = _availability_active(_nested_get(f_settings, attr_name))
+                active = _availability_active(_optional_get(f_settings, attr_name))
                 if active is not None:
                     snap[signal_id] = active
 
     # Weapons frame
-    weapons_frame = _nested_get(response, "weapons")
-    w_settings = _nested_get(weapons_frame, "settings")
+    weapons_frame = _optional_get(response, "weapons")
+    w_settings = _optional_get(weapons_frame, "settings")
     if w_settings is not None:
-        gimbals = _nested_get(w_settings, "gimbals_locked")
+        gimbals = _optional_get(w_settings, "gimbals_locked")
         if gimbals is not None:
             snap["weapons.gimbals_locked"] = bool(gimbals)
-        staggered = _nested_get(w_settings, "staggered_fire")
+        staggered = _optional_get(w_settings, "staggered_fire")
         if staggered is not None:
             snap["weapons.staggered_fire"] = bool(staggered)
 
@@ -227,13 +224,15 @@ class TelemetryClient:
         self,
         on_snapshot: Callable[[dict[str, Any]], None],
         on_status: Callable[[str, str], None],
+        passphrase_provider: Callable[[], str] | None = None,
     ) -> None:
         """
         on_status(state, message) where state is one of:
-            "disconnected", "connecting", "connected", "error", "simulator"
+            "disconnected", "waiting", "connecting", "connected", "error", "simulator"
         """
         self._on_snapshot = on_snapshot
         self._on_status = on_status
+        self._passphrase_provider = passphrase_provider
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._channel: Any = None
@@ -283,10 +282,27 @@ class TelemetryClient:
             return
 
         target = f"{host}:{port}"
-        metadata = [("authorization", f"Bearer {passphrase}")] if passphrase else []
+        manual_passphrase = passphrase.strip()
+        active_passphrase = manual_passphrase
+        if not active_passphrase and self._passphrase_provider is not None:
+            try:
+                active_passphrase = self._passphrase_provider().strip()
+            except Exception as exc:
+                logger.debug("Passphrase auto-discovery error: %s", exc)
 
         while not self._stop_event.is_set():
-            self._on_status("connecting", f"Connecting to Star Citizen at {target}…")
+            if not active_passphrase and self._passphrase_provider is not None:
+                try:
+                    active_passphrase = self._passphrase_provider().strip()
+                except Exception:
+                    pass
+
+            metadata = [("authorization", f"Bearer {active_passphrase}")] if active_passphrase else []
+            auth_note = (
+                "passphrase auto-detected" if (active_passphrase and not manual_passphrase)
+                else ("using custom passphrase" if manual_passphrase else "no passphrase yet")
+            )
+            self._on_status("waiting", f"Waiting for Star Citizen at {target} ({auth_note})")
             try:
                 channel = grpc.insecure_channel(target)
                 self._channel = channel
@@ -311,18 +327,30 @@ class TelemetryClient:
                     except Exception:
                         code = ""
                 if "UNAUTHENTICATED" in code:
+                    # Automatically re-read Star Citizen's attributes.xml in case the key rotated
+                    refreshed = ""
+                    if not manual_passphrase and self._passphrase_provider is not None:
+                        try:
+                            refreshed = self._passphrase_provider().strip()
+                        except Exception:
+                            refreshed = ""
+                    if refreshed and refreshed != active_passphrase:
+                        active_passphrase = refreshed
+                        self._on_status("waiting", "Passphrase refreshed from Star Citizen; reconnecting…")
+                        self._stop_event.wait(0.5)
+                        continue
                     self._on_status(
                         "error",
-                        "Authentication failed (UNAUTHENTICATED). Check your Star Citizen telemetry passphrase in Settings.",
+                        "Authentication failed (UNAUTHENTICATED). Enable telemetry in Star Citizen "
+                        "or check the passphrase override in Settings.",
                     )
-                    # Don't hammer with an invalid passphrase
-                    self._stop_event.wait(5.0)
+                    self._stop_event.wait(4.0)
                 else:
                     self._on_status(
-                        "connecting",
-                        f"Waiting for Star Citizen telemetry at {target} ({code or exc})",
+                        "waiting",
+                        f"Waiting for Star Citizen telemetry at {target} ({auth_note})",
                     )
-                    self._stop_event.wait(2.5)
+                    self._stop_event.wait(3.0)
             finally:
                 if self._channel is not None:
                     try:
