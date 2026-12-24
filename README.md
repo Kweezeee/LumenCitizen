@@ -8,7 +8,7 @@
 <h1 align="center">LumenCitizen</h1>
 
 <p align="center">
-  Control your <strong>VKB joystick LEDs</strong> and <strong>Home Assistant smart lights</strong> from <strong>Star Citizen's live telemetry</strong> — packaged as a <strong>single background Windows <code>.exe</code></strong> with no Python or extra installs required.
+  Control your <strong>VKB joystick LEDs</strong> and <strong>Home Assistant smart lights</strong> from <strong>Star Citizen's live telemetry</strong>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 ---
 
-## Quick Start (Single `.exe` — No Python Required)
+## Quick Start
 
 1. Download **`LumenCitizen.exe`** from the **[Releases](../../releases)** page.
 2. Put it anywhere you like (e.g. `C:\Games\LumenCitizen\`). Settings (`config.local.json`), logs (`lumencitizen.log`), and profiles (`profiles\`) stay right beside the `.exe` — nothing is installed to your system.
