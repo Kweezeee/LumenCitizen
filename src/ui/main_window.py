@@ -44,6 +44,7 @@ from ..models import (
     AppSettings,
     DeviceInfo,
     HomeAssistantConfig,
+    HomeAssistantMapping,
     LedBinding,
     LedMode,
     LedState,
@@ -73,7 +74,9 @@ from .dialogs import (
     AddCustomLedDialog,
     AddVirtualDeviceDialog,
     BindingEditorDialog,
+    HomeAssistantMappingDialog,
     SettingsDialog,
+    format_ha_match_display,
 )
 
 
@@ -641,17 +644,38 @@ class MainWindow(QMainWindow):
 
         # --- Event -> HA Mappings table ---
         map_hdr = QHBoxLayout()
-        map_lbl = QLabel("Telemetry → Home Assistant Mappings (edit in config.local.json for custom RGB/scenes)")
+        map_lbl = QLabel("Telemetry → Home Assistant Mappings")
         map_lbl.setObjectName("SectionHeader")
         map_hdr.addWidget(map_lbl)
         map_hdr.addStretch()
-        reset_map_btn = QPushButton("Reset Default Mappings")
+
+        add_ha_btn = QPushButton("+ Add Mapping")
+        add_ha_btn.setObjectName("PrimaryButton")
+        add_ha_btn.clicked.connect(self._add_ha_mapping)
+        map_hdr.addWidget(add_ha_btn)
+
+        edit_ha_btn = QPushButton("Edit")
+        edit_ha_btn.clicked.connect(self._edit_selected_ha_mapping)
+        map_hdr.addWidget(edit_ha_btn)
+
+        dup_ha_btn = QPushButton("Duplicate")
+        dup_ha_btn.clicked.connect(self._duplicate_selected_ha_mapping)
+        map_hdr.addWidget(dup_ha_btn)
+
+        del_ha_btn = QPushButton("Delete")
+        del_ha_btn.setObjectName("DangerButton")
+        del_ha_btn.clicked.connect(self._delete_selected_ha_mapping)
+        map_hdr.addWidget(del_ha_btn)
+
+        reset_map_btn = QPushButton("Reset Defaults")
         reset_map_btn.clicked.connect(self._reset_ha_mappings)
         map_hdr.addWidget(reset_map_btn)
         layout.addLayout(map_hdr)
 
         self.ha_mappings_table = QTableWidget(0, 6)
         self.ha_mappings_table.setAlternatingRowColors(True)
+        self.ha_mappings_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.ha_mappings_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.ha_mappings_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.ha_mappings_table.setHorizontalHeaderLabels(
             ["On", "Name", "Signal", "Condition", "Action / Service", "Priority"]
@@ -665,7 +689,14 @@ class MainWindow(QMainWindow):
         mhdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.ha_mappings_table.verticalHeader().setDefaultSectionSize(34)
         self.ha_mappings_table.setMinimumHeight(320)
+        self.ha_mappings_table.doubleClicked.connect(self._edit_selected_ha_mapping)
         layout.addWidget(self.ha_mappings_table, 1)
+
+        ha_hint = QLabel(
+            "Tip: Double-click any mapping to edit its telemetry signal, color, brightness, transition, or scene."
+        )
+        ha_hint.setObjectName("Subtitle")
+        layout.addWidget(ha_hint)
 
         self._refresh_ha_mappings_table()
         scroll.setWidget(tab)
@@ -795,11 +826,58 @@ class MainWindow(QMainWindow):
         self.controller.test_ha_lights()
         self.statusBar().showMessage("Sending test pulse to labeled Home Assistant lights…", 4000)
 
-    def _reset_ha_mappings(self) -> None:
-        self.settings.home_assistant.mappings = default_home_assistant_mappings()
+    def _persist_ha_mappings(self) -> None:
         save_settings(self.settings)
         self.controller.update_ha_config(self.settings.home_assistant, refresh=False)
         self._refresh_ha_mappings_table()
+
+    def _selected_ha_mapping_index(self) -> int:
+        if not hasattr(self, "ha_mappings_table"):
+            return -1
+        row = self.ha_mappings_table.currentRow()
+        if 0 <= row < len(self.settings.home_assistant.mappings):
+            return row
+        return -1
+
+    def _add_ha_mapping(self) -> None:
+        _lights, scenes = self.controller.ha_client.get_discovered_entities()
+        dlg = HomeAssistantMappingDialog(available_scenes=scenes, parent=self)
+        if dlg.exec() == HomeAssistantMappingDialog.DialogCode.Accepted:
+            self.settings.home_assistant.mappings.append(dlg.build_mapping())
+            self._persist_ha_mappings()
+
+    def _edit_selected_ha_mapping(self) -> None:
+        idx = self._selected_ha_mapping_index()
+        if idx < 0:
+            return
+        _lights, scenes = self.controller.ha_client.get_discovered_entities()
+        target = self.settings.home_assistant.mappings[idx]
+        dlg = HomeAssistantMappingDialog(mapping=target, available_scenes=scenes, parent=self)
+        if dlg.exec() == HomeAssistantMappingDialog.DialogCode.Accepted:
+            self.settings.home_assistant.mappings[idx] = dlg.build_mapping()
+            self._persist_ha_mappings()
+
+    def _duplicate_selected_ha_mapping(self) -> None:
+        idx = self._selected_ha_mapping_index()
+        if idx < 0:
+            return
+        target = self.settings.home_assistant.mappings[idx]
+        copy_data = target.to_dict()
+        base_name = target.name or target.signal_id
+        copy_data["name"] = f"{base_name} (Copy)"
+        self.settings.home_assistant.mappings.append(HomeAssistantMapping.from_dict(copy_data))
+        self._persist_ha_mappings()
+
+    def _delete_selected_ha_mapping(self) -> None:
+        idx = self._selected_ha_mapping_index()
+        if idx < 0:
+            return
+        del self.settings.home_assistant.mappings[idx]
+        self._persist_ha_mappings()
+
+    def _reset_ha_mappings(self) -> None:
+        self.settings.home_assistant.mappings = default_home_assistant_mappings()
+        self._persist_ha_mappings()
 
     def _toggle_ha_mapping_enabled(self, index: int, enabled: bool) -> None:
         if 0 <= index < len(self.settings.home_assistant.mappings):
@@ -823,21 +901,26 @@ class MainWindow(QMainWindow):
             self.ha_mappings_table.setCellWidget(row, 0, holder)
 
             self.ha_mappings_table.setItem(row, 1, QTableWidgetItem(m.name or m.signal_id))
-            self.ha_mappings_table.setItem(row, 2, QTableWidgetItem(m.signal_id))
-            self.ha_mappings_table.setItem(row, 3, QTableWidgetItem(str(m.match)))
+            sig = SIGNAL_BY_ID.get(m.signal_id)
+            self.ha_mappings_table.setItem(row, 2, QTableWidgetItem(sig.label if sig else m.signal_id))
+            self.ha_mappings_table.setItem(row, 3, QTableWidgetItem(format_ha_match_display(m.match)))
 
             if m.scene:
                 action_text = f"scene.turn_on → {m.scene}"
             else:
                 parts = [m.service]
                 if m.rgb_color is not None:
-                    parts.append(f"RGB {tuple(m.rgb_color)}")
+                    r, g, b = m.rgb_color[:3]
+                    parts.append(f"#{r:02X}{g:02X}{b:02X}")
                 if m.brightness_pct is not None:
                     parts.append(f"{m.brightness_pct}%")
                 if m.transition is not None:
                     parts.append(f"{m.transition}s")
                 action_text = " • ".join(parts)
-            self.ha_mappings_table.setItem(row, 4, QTableWidgetItem(action_text))
+            action_item = QTableWidgetItem(action_text)
+            if m.service == "light.turn_on" and m.rgb_color is not None and len(m.rgb_color) >= 3:
+                action_item.setForeground(QColor(*m.rgb_color[:3]))
+            self.ha_mappings_table.setItem(row, 4, action_item)
 
             prio_item = QTableWidgetItem(str(m.priority))
             prio_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)

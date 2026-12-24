@@ -234,3 +234,64 @@ def test_controller_isolates_vkb_leds_when_ha_fails():
         assert states["sim_gladiator_evo_l"][10].color1 == "#00E65A"
     finally:
         controller.stop()
+
+
+def test_ha_match_parse_and_format_helpers():
+    from src.ui.dialogs import format_ha_match_display, parse_float_match
+
+    assert parse_float_match("<0.35") == ("<", 0.35)
+    assert parse_float_match(">= 0.8") == (">=", 0.8)
+    assert parse_float_match("*") == ("*", 0.5)
+    assert format_ha_match_display(True) == "ON (True)"
+    assert format_ha_match_display(False) == "OFF (False)"
+    assert format_ha_match_display("*") == "Any / Default"
+    assert format_ha_match_display("<0.35") == "< 0.35"
+    assert format_ha_match_display("DEPLOYED") == "DEPLOYED"
+
+
+def test_ha_mapping_dialog_roundtrip_offscreen(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from src.ui.dialogs import HomeAssistantMappingDialog
+
+    _app = QApplication.instance() or QApplication([])
+
+    orig_light = HomeAssistantMapping(
+        signal_id="vehicle.health",
+        match="<0.35",
+        name="Critical Hull",
+        enabled=True,
+        service="light.turn_on",
+        rgb_color=[255, 0, 128],
+        brightness_pct=90,
+        transition=0.4,
+        priority=50,
+    )
+    dlg = HomeAssistantMappingDialog(mapping=orig_light, available_scenes=["scene.sc_red"])
+    built = dlg.build_mapping()
+    assert built.name == "Critical Hull"
+    assert built.signal_id == "vehicle.health"
+    assert built.match == "<0.35"
+    assert built.service == "light.turn_on"
+    assert built.rgb_color == [255, 0, 128]
+    assert built.brightness_pct == 90
+    assert built.transition == 0.4
+    assert built.priority == 50
+
+    orig_scene = HomeAssistantMapping(
+        signal_id="vehicle.master_mode",
+        match="NAVIGATION",
+        name="Quantum Scene",
+        enabled=True,
+        service="scene.turn_on",
+        scene="scene.sc_nav",
+        transition=1.0,
+        priority=15,
+    )
+    sdlg = HomeAssistantMappingDialog(mapping=orig_scene, available_scenes=["scene.sc_nav"])
+    sbuilt = sdlg.build_mapping()
+    assert sbuilt.service == "scene.turn_on"
+    assert sbuilt.scene == "scene.sc_nav"
+    assert sbuilt.rgb_color is None
+    assert sbuilt.brightness_pct is None
+    assert sbuilt.match == "NAVIGATION"

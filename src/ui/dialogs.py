@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from PySide6.QtGui import QColor
@@ -32,6 +33,7 @@ from ..models import (
     AppSettings,
     BindingRule,
     DeviceInfo,
+    HomeAssistantMapping,
     LedBinding,
     LedColorMode,
     LedHardwareType,
@@ -699,3 +701,389 @@ class AddVirtualDeviceDialog(QDialog):
 
     def selected_model_id(self) -> str:
         return str(self.preset_combo.currentData())
+
+
+_FLOAT_MATCH_RE = re.compile(r"^(<=|>=|!=|==|<|>)\s*(-?\d+(?:\.\d+)?)$")
+
+HA_SERVICES: tuple[tuple[str, str], ...] = (
+    ("light.turn_on", "Turn Lights On (Color / Brightness)"),
+    ("light.turn_off", "Turn Lights Off"),
+    ("scene.turn_on", "Activate Scene (Labeled scene.*)"),
+)
+
+FLOAT_MATCH_OPS: tuple[tuple[str, str], ...] = (
+    ("<", "less than (<)"),
+    ("<=", "at most (<=)"),
+    (">", "greater than (>)"),
+    (">=", "at least (>=)"),
+    ("==", "equals (==)"),
+    ("!=", "not equals (!=)"),
+    ("*", "any / default (*)"),
+)
+
+
+def parse_float_match(raw_match: Any) -> tuple[str, float]:
+    """Parse a Home Assistant float threshold string (e.g. '<0.35') into (operator, value)."""
+    if isinstance(raw_match, str):
+        text = raw_match.strip()
+        if text.lower() in ("*", "default", "any"):
+            return ("*", 0.5)
+        m = _FLOAT_MATCH_RE.match(text)
+        if m:
+            return (m.group(1), float(m.group(2)))
+    if isinstance(raw_match, (int, float)) and not isinstance(raw_match, bool):
+        return ("==", float(raw_match))
+    return ("<", 0.35)
+
+
+def format_ha_match_display(match_val: Any) -> str:
+    """Format a Home Assistant mapping condition nicely for tables."""
+    if match_val is None:
+        return "Any / Default"
+    if isinstance(match_val, bool):
+        return "ON (True)" if match_val else "OFF (False)"
+    text = str(match_val).strip()
+    if text.lower() in ("*", "default", "any"):
+        return "Any / Default"
+    m = _FLOAT_MATCH_RE.match(text)
+    if m:
+        return f"{m.group(1)} {m.group(2)}"
+    return text
+
+
+class HomeAssistantMappingDialog(QDialog):
+    """Visual editor for adding or editing a Telemetry → Home Assistant mapping."""
+
+    def __init__(
+        self,
+        mapping: HomeAssistantMapping | None = None,
+        available_scenes: list[str] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Edit Home Assistant Mapping" if mapping else "New Home Assistant Mapping")
+        self.resize(560, 500)
+        self.setMinimumSize(480, 440)
+        self._available_scenes = list(available_scenes or [])
+        self._initial_match: Any = mapping.match if mapping else None
+
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+
+        # --- Trigger group ---
+        trigger_box = QGroupBox("Telemetry Trigger")
+        trigger_form = QFormLayout(trigger_box)
+        trigger_form.setSpacing(8)
+
+        self.name_edit = QLineEdit(mapping.name if mapping else "")
+        self.name_edit.setPlaceholderText("e.g. Landing Gear Down")
+        trigger_form.addRow("Mapping Name:", self.name_edit)
+
+        self.signal_combo = QComboBox()
+        for sig in SIGNAL_CATALOG:
+            self.signal_combo.addItem(f"[{sig.category}]  {sig.label}", sig.signal_id)
+        if mapping and mapping.signal_id:
+            s_idx = self.signal_combo.findData(mapping.signal_id)
+            if s_idx >= 0:
+                self.signal_combo.setCurrentIndex(s_idx)
+        trigger_form.addRow("Telemetry Signal:", self.signal_combo)
+
+        self.signal_desc = QLabel("")
+        self.signal_desc.setObjectName("Subtitle")
+        self.signal_desc.setWordWrap(True)
+        trigger_form.addRow("", self.signal_desc)
+
+        self.match_holder = QWidget()
+        self.match_layout = QHBoxLayout(self.match_holder)
+        self.match_layout.setContentsMargins(0, 0, 0, 0)
+        self.match_layout.setSpacing(8)
+        trigger_form.addRow("Condition / Value:", self.match_holder)
+
+        opts_row = QHBoxLayout()
+        self.priority_spin = QSpinBox()
+        self.priority_spin.setRange(1, 100)
+        self.priority_spin.setValue(mapping.priority if mapping else 10)
+        self.priority_spin.setToolTip(
+            "When multiple rules match the same signal, the highest priority number wins."
+        )
+        self.enabled_check = QCheckBox("Enabled")
+        self.enabled_check.setChecked(mapping.enabled if mapping else True)
+        opts_row.addWidget(QLabel("Priority:"))
+        opts_row.addWidget(self.priority_spin)
+        opts_row.addSpacing(20)
+        opts_row.addWidget(self.enabled_check)
+        opts_row.addStretch()
+        trigger_form.addRow("Options:", opts_row)
+
+        root.addWidget(trigger_box)
+
+        # --- Action group ---
+        action_box = QGroupBox("Home Assistant Light / Scene Action")
+        action_form = QFormLayout(action_box)
+        action_form.setSpacing(8)
+
+        self.service_combo = QComboBox()
+        for svc_id, svc_label in HA_SERVICES:
+            self.service_combo.addItem(svc_label, svc_id)
+        initial_svc = (mapping.service if mapping else "light.turn_on").strip().lower()
+        svc_idx = self.service_combo.findData(initial_svc)
+        if svc_idx >= 0:
+            self.service_combo.setCurrentIndex(svc_idx)
+        action_form.addRow("Action / Service:", self.service_combo)
+
+        # Color row
+        color_row = QHBoxLayout()
+        self.use_color_check = QCheckBox("Set Color")
+        has_color = bool(mapping and mapping.rgb_color is not None) if mapping else True
+        self.use_color_check.setChecked(has_color)
+        init_hex = "#00E65A"
+        if mapping and mapping.rgb_color is not None and len(mapping.rgb_color) >= 3:
+            r, g, b = mapping.rgb_color[:3]
+            init_hex = f"#{r:02X}{g:02X}{b:02X}"
+        self.color_btn = QPushButton(init_hex)
+        self.color_btn.setProperty("hex_color", init_hex)
+        self.color_btn.setStyleSheet(_color_button_style(init_hex))
+        self.color_btn.setMinimumWidth(120)
+        self.color_btn.clicked.connect(self._pick_color)
+        color_row.addWidget(self.use_color_check)
+        color_row.addWidget(self.color_btn)
+        color_row.addStretch()
+        action_form.addRow("RGB Color:", color_row)
+
+        # Brightness row
+        bri_row = QHBoxLayout()
+        self.use_bri_check = QCheckBox("Set Brightness")
+        self.use_bri_check.setChecked(
+            mapping.brightness_pct is not None if mapping else True
+        )
+        self.bri_spin = QSpinBox()
+        self.bri_spin.setRange(0, 100)
+        self.bri_spin.setSuffix(" %")
+        self.bri_spin.setValue(
+            mapping.brightness_pct if (mapping and mapping.brightness_pct is not None) else 70
+        )
+        bri_row.addWidget(self.use_bri_check)
+        bri_row.addWidget(self.bri_spin)
+        bri_row.addStretch()
+        action_form.addRow("Brightness:", bri_row)
+
+        # Transition row
+        trans_row = QHBoxLayout()
+        self.use_trans_check = QCheckBox("Set Transition")
+        self.use_trans_check.setChecked(
+            mapping.transition is not None if mapping else True
+        )
+        self.trans_spin = QDoubleSpinBox()
+        self.trans_spin.setRange(0.0, 30.0)
+        self.trans_spin.setSingleStep(0.1)
+        self.trans_spin.setDecimals(1)
+        self.trans_spin.setSuffix(" s")
+        self.trans_spin.setValue(
+            mapping.transition if (mapping and mapping.transition is not None) else 0.8
+        )
+        trans_row.addWidget(self.use_trans_check)
+        trans_row.addWidget(self.trans_spin)
+        trans_row.addStretch()
+        action_form.addRow("Transition:", trans_row)
+
+        # Scene row
+        self.scene_combo = QComboBox()
+        self.scene_combo.setEditable(True)
+        for s_id in self._available_scenes:
+            self.scene_combo.addItem(s_id, s_id)
+        if mapping and mapping.scene:
+            if self.scene_combo.findText(mapping.scene) < 0:
+                self.scene_combo.addItem(mapping.scene, mapping.scene)
+            self.scene_combo.setCurrentText(mapping.scene)
+        else:
+            self.scene_combo.lineEdit().setPlaceholderText("scene.your_labeled_scene")
+        action_form.addRow("Scene Entity:", self.scene_combo)
+
+        self.scene_hint = QLabel(
+            "Only scenes tagged with your configured Home Assistant label can be activated."
+        )
+        self.scene_hint.setObjectName("Subtitle")
+        self.scene_hint.setWordWrap(True)
+        action_form.addRow("", self.scene_hint)
+
+        root.addWidget(action_box)
+        root.addStretch()
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._accept_validated)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+        # Internal match widgets populated by _rebuild_match_editor
+        self._match_combo: QComboBox | None = None
+        self._float_op_combo: QComboBox | None = None
+        self._float_val_spin: QDoubleSpinBox | None = None
+        self._match_edit: QLineEdit | None = None
+
+        self.signal_combo.currentIndexChanged.connect(self._on_signal_changed)
+        self.service_combo.currentIndexChanged.connect(self._update_service_fields)
+        self.use_color_check.toggled.connect(self._update_service_fields)
+        self.use_bri_check.toggled.connect(self._update_service_fields)
+        self.use_trans_check.toggled.connect(self._update_service_fields)
+
+        self._rebuild_match_editor(use_initial=True)
+        self._update_service_fields()
+
+    def _on_signal_changed(self) -> None:
+        self._rebuild_match_editor(use_initial=False)
+
+    def _rebuild_match_editor(self, use_initial: bool = False) -> None:
+        while self.match_layout.count():
+            item = self.match_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._match_combo = None
+        self._float_op_combo = None
+        self._float_val_spin = None
+        self._match_edit = None
+
+        sig = SIGNAL_BY_ID.get(str(self.signal_combo.currentData()))
+        self.signal_desc.setText(sig.description if sig else "")
+        initial = self._initial_match if use_initial else None
+
+        if sig and sig.signal_type == SignalType.BOOL:
+            combo = QComboBox()
+            combo.addItem("is ON / True", True)
+            combo.addItem("is OFF / False", False)
+            combo.addItem("any / default (*)", "*")
+            if isinstance(initial, bool):
+                idx = combo.findData(initial)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            elif isinstance(initial, str) and initial.strip().lower() in ("*", "default", "any"):
+                combo.setCurrentIndex(2)
+            elif isinstance(initial, str) and initial.strip().lower() in ("false", "off", "no", "0"):
+                combo.setCurrentIndex(1)
+            self._match_combo = combo
+            self.match_layout.addWidget(combo, 1)
+        elif sig and sig.signal_type == SignalType.ENUM:
+            combo = QComboBox()
+            for opt in sig.enum_values:
+                combo.addItem(opt, opt)
+            combo.addItem("any / default (*)", "*")
+            if initial is not None:
+                text = str(initial).strip()
+                if text.lower() in ("*", "default", "any"):
+                    idx = combo.findData("*")
+                else:
+                    idx = combo.findData(text.upper())
+                    if idx < 0:
+                        idx = combo.findData(text)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            self._match_combo = combo
+            self.match_layout.addWidget(combo, 1)
+        elif sig and sig.signal_type == SignalType.FLOAT:
+            op_str, num_val = parse_float_match(initial) if use_initial and initial is not None else ("<", 0.35)
+            op_combo = QComboBox()
+            for op, label in FLOAT_MATCH_OPS:
+                op_combo.addItem(label, op)
+            op_idx = op_combo.findData(op_str)
+            if op_idx >= 0:
+                op_combo.setCurrentIndex(op_idx)
+            spin = QDoubleSpinBox()
+            spin.setRange(sig.min_value, sig.max_value)
+            spin.setSingleStep(0.05)
+            spin.setDecimals(2)
+            spin.setValue(max(sig.min_value, min(sig.max_value, num_val)))
+            spin.setEnabled(op_str != "*")
+            op_combo.currentIndexChanged.connect(
+                lambda _i, oc=op_combo, sp=spin: sp.setEnabled(oc.currentData() != "*")
+            )
+            self._float_op_combo = op_combo
+            self._float_val_spin = spin
+            self.match_layout.addWidget(op_combo)
+            self.match_layout.addWidget(spin, 1)
+        else:
+            edit = QLineEdit("*" if initial is None else str(initial))
+            edit.setPlaceholderText("Exact value, <0.35, or *")
+            self._match_edit = edit
+            self.match_layout.addWidget(edit, 1)
+
+    def _update_service_fields(self) -> None:
+        svc = str(self.service_combo.currentData())
+        is_on = svc == "light.turn_on"
+        is_scene = svc == "scene.turn_on"
+
+        self.use_color_check.setEnabled(is_on)
+        self.color_btn.setEnabled(is_on and self.use_color_check.isChecked())
+        self.use_bri_check.setEnabled(is_on)
+        self.bri_spin.setEnabled(is_on and self.use_bri_check.isChecked())
+        self.use_trans_check.setEnabled(True)
+        self.trans_spin.setEnabled(self.use_trans_check.isChecked())
+        self.scene_combo.setEnabled(is_scene)
+        self.scene_hint.setEnabled(is_scene)
+
+    def _pick_color(self) -> None:
+        current = QColor(str(self.color_btn.property("hex_color") or "#00E65A"))
+        chosen = QColorDialog.getColor(current, self, "Choose Home Assistant Light Color")
+        if not chosen.isValid():
+            return
+        hex_val = chosen.name().upper()
+        self.color_btn.setProperty("hex_color", hex_val)
+        self.color_btn.setText(hex_val)
+        self.color_btn.setStyleSheet(_color_button_style(hex_val))
+
+    def _current_match_value(self) -> Any:
+        if self._match_combo is not None:
+            return self._match_combo.currentData()
+        if self._float_op_combo is not None and self._float_val_spin is not None:
+            op = str(self._float_op_combo.currentData())
+            if op == "*":
+                return "*"
+            return f"{op}{self._float_val_spin.value():.2f}"
+        if self._match_edit is not None:
+            raw = self._match_edit.text().strip()
+            return raw if raw else "*"
+        return "*"
+
+    def _accept_validated(self) -> None:
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(self, "Missing Name", "Please enter a name for this mapping.")
+            return
+        svc = str(self.service_combo.currentData())
+        if svc == "scene.turn_on" and not self.scene_combo.currentText().strip():
+            QMessageBox.warning(
+                self,
+                "Missing Scene",
+                "Enter or select a labeled Home Assistant scene (e.g. scene.star_citizen_nav).",
+            )
+            return
+        self.accept()
+
+    def build_mapping(self) -> HomeAssistantMapping:
+        svc = str(self.service_combo.currentData())
+        rgb_color: list[int] | None = None
+        brightness_pct: int | None = None
+        scene = ""
+
+        if svc == "light.turn_on":
+            if self.use_color_check.isChecked():
+                col = QColor(str(self.color_btn.property("hex_color") or "#00E65A"))
+                rgb_color = [col.red(), col.green(), col.blue()]
+            if self.use_bri_check.isChecked():
+                brightness_pct = int(self.bri_spin.value())
+        elif svc == "scene.turn_on":
+            scene = self.scene_combo.currentText().strip()
+
+        transition = float(self.trans_spin.value()) if self.use_trans_check.isChecked() else None
+
+        return HomeAssistantMapping(
+            signal_id=str(self.signal_combo.currentData()),
+            match=self._current_match_value(),
+            name=self.name_edit.text().strip(),
+            enabled=self.enabled_check.isChecked(),
+            service=svc,
+            rgb_color=rgb_color,
+            brightness_pct=brightness_pct,
+            transition=transition,
+            scene=scene,
+            priority=int(self.priority_spin.value()),
+        )
