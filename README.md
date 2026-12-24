@@ -34,6 +34,33 @@
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="Screenshots/LumenCitizen_mlANozK4Z7.png" alt="LED Bindings Menu" width="420" /><br />
+      <sub><strong>LED Bindings Menu</strong> — Live telemetry, dual VKB EVOs & active bindings</sub>
+    </td>
+    <td align="center">
+      <img src="Screenshots/LumenCitizen_U2jEKP80YS.png" alt="Edit LED Binding Dialog" width="420" /><br />
+      <sub><strong>Visual Binding Editor</strong> — State rules, blink modes & hardware-aware colors</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="Screenshots/LumenCitizen_cMPsdvkDiu.png" alt="Telemetry and Simulator Tab" width="420" /><br />
+      <sub><strong>Telemetry & Simulator</strong> — Live Star Citizen signals & preview controls</sub>
+    </td>
+    <td align="center">
+      <img src="Screenshots/LumenCitizen_7OfE6MEQIx.png" alt="Home Assistant Integration Tab" width="420" /><br />
+      <sub><strong>Home Assistant Sync</strong> — Label-scoped lights, scenes & event mappings</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 - **Visual LED Binding Menu**: Bind any telemetry signal (Landing Gear, VTOL, Exterior Lights, Coupled/Decoupled, Cruise Control, Speed Limiter, G-Safe, ESP, Power Systems, Master Mode, Hull Health, etc.) to any LED on any VKB device.
@@ -133,16 +160,6 @@ Build a standalone single-file `.exe`:
 ```
 Output: `dist\LumenCitizen.exe`
 
----
-
-## Publishing a GitHub Release (Automatic `.exe` Build)
-
-[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml) automatically runs `pytest` and the headless GUI smoke test, builds `LumenCitizen.exe` on Windows, and publishes it to **Releases** whenever you push a version tag:
-
-```powershell
-git tag v1.0.0
-git push origin v1.0.0
-```
 
 ---
 
